@@ -1,0 +1,21 @@
+name: Mobile App Always-On Keep-Alive Ping
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render /api/health endpoint
+        run: |
+          MOBILE_URL="${{ secrets.MOBILE_APP_URL }}"
+          if [ -z "$MOBILE_URL" ]; then
+            echo "MOBILE_APP_URL secret is not configured yet. Skipping ping."
+            exit 0
+          fi
+          TARGET_URL="${MOBILE_URL%/}/api/health"
+          echo "Pinging $TARGET_URL"
+          curl -fsSL --max-time 25 "$TARGET_URL" || echo "Health ping attempted (non-fatal if cold-booting)"

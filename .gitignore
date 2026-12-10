@@ -1,0 +1,36 @@
+# =============================================================================
+# 러셀대치 현장 모바일 앱 (rsdc_inven) Git 보안 무시 규칙
+# =============================================================================
+
+# 환경변수 및 시크릿 (.env.example만 추적 허용)
+.env
+.env.*
+!.env.example
+*credentials*.json
+*service_account*.json
+secrets.toml
+.streamlit/secrets.toml
+
+# Python & 가상환경
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+env/
+
+# 로컬 실행 데이터, 업로드 이미지, 백업 및 로그
+data/
+data/backups/
+static/uploads/*
+!static/uploads/.gitkeep
+*.log
+logs/
+
+# 레거시 백업 및 OS 임시 파일
+main_app_4.py
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

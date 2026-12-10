@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: rsdc-inven-mobile
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GOOGLE_SHEET_ID
+        sync: false
+      - key: GOOGLE_DRIVE_FOLDER_ID
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DOORAY_WEBHOOK_URL
+        sync: false
+      - key: STAFF_PIN
+        value: "2026"
+      - key: STAFF_TOKEN
+        sync: false

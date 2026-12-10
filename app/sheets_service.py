@@ -1,0 +1,1048 @@
+"""
+러셀대치 현장 모바일 웹앱 - Google Sheets / 로컬 JSON 동기화 · 재고매칭 · 두레이 · 사진 업로드 서비스
+- 관리자 통합 DB(`러셀대치_통합DB`)와 100% 스키마 호환:
+  * `소모품_마스터`, `소모품_입출고원장`, `소모품_일일마감실사`, `구매요청_관리대장`, `시설보수_통합티켓`, `config`
+- 오프라인·테스트 환경에서는 `D:\\app\\academy_ops_hub\\data\\inventory` (또는 `./data`) JSON과 자동 양방향 동기화
+"""
+
+from __future__ import annotations
+
+import base64
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import time
+import tomllib
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except Exception:
+    pass
+
+import gspread
+import pandas as pd
+import requests
+from google.oauth2.service_account import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseUpload
+
+KST = timezone(timedelta(hours=9))
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+WORKSPACE_ROOT = BASE_DIR.parent
+OPS_HUB_INVEN_DIR = WORKSPACE_ROOT / "academy_ops_hub" / "data" / "inventory"
+DATA_DIR = OPS_HUB_INVEN_DIR if OPS_HUB_INVEN_DIR.is_dir() else (BASE_DIR / "data")
+BACKUP_DIR = DATA_DIR / "backups"
+UPLOAD_DIR = BASE_DIR / "static" / "uploads"
+OPS_PHOTO_DIR = OPS_HUB_INVEN_DIR / "ticket_photos"
+
+SPREADSHEET_TITLE = "러셀대치_통합DB"
+DEFAULT_STORAGE_LOCATION = "7층 교무기획파트 사무실"
+
+SHEET_MASTER = "소모품_마스터"
+SHEET_LEDGER = "소모품_입출고원장"
+SHEET_AUDIT = "소모품_일일마감실사"
+SHEET_PURCHASE_REQUESTS = "구매요청_관리대장"
+SHEET_TICKETS = "시설보수_통합티켓"
+SHEET_FACILITY_LEGACY = "facility"
+SHEET_CONFIG = "config"
+SHEET_BIDET_MASTER = "렌탈_비데마스터"
+SHEET_BIDET_HISTORY = "렌탈_비데점검수리이력"
+
+FLOOR_COLUMNS: List[str] = ["2F", "6F", "7F", "바자관"]
+FLOOR_LABEL_TO_COL: Dict[str, str] = {
+    "2F": "2F_재고",
+    "6F": "6F_재고",
+    "7F": "7F_재고",
+    "바자관": "바자관_재고",
+}
+URGENCY_OPTIONS: List[str] = [
+    "P0 (즉시·2시간 내)",
+    "P1 (당일·24시간 내)",
+    "P2 (3일 이내)",
+    "P3 (7일 이내)",
+]
+
+MASTER_COLUMNS: List[str] = [
+    "품목ID", "카테고리", "품목명", "단위", "보관장소",
+    "실사_입력단위", "박스_단위명", "낱개_단위명", "박스당_입수량",
+    "현재고_박스", "현재고_잔여낱개", "현재고_총낱개환산", "현재고_합계",
+    "2F_재고", "6F_재고", "7F_재고", "바자관_재고",
+    "안전재고_기준", "현장앱_노출", "조교_일일마감실사", "실사_대상층",
+    "단위안내", "최근단가", "최근구매처", "수정일시",
+]
+
+LEDGER_COLUMNS: List[str] = [
+    "원장ID", "거래일시", "구분", "품목ID", "품목명", "수량변동", "단위",
+    "대상층", "보관장소", "단가", "총액", "구매처", "담당자", "비고", "증빙파일",
+]
+
+AUDIT_COLUMNS: List[str] = [
+    "실사ID", "실사일자", "실사시각", "대상층", "품목ID", "품목명", "실사_입력단위",
+    "전일마감_박스", "전일마감_낱개", "전일마감수량", "금일입고량",
+    "금일마감_박스", "금일마감_낱개", "금일마감수량", "금일사용량",
+    "안전재고_기준", "이상로스여부", "실사자", "비고",
+]
+
+PURCHASE_REQUEST_COLUMNS: List[str] = [
+    "요청ID", "요청일시", "요청자", "필요층_위치", "품목ID", "품목명",
+    "요청수량", "요청단위", "긴급도", "요청사유",
+    "요청시점_보유재고", "요청시점_보관장소", "중복재고_예외확인여부", "상태", "처리메모",
+]
+
+TICKET_COLUMNS: List[str] = [
+    "티켓ID", "접수일시", "구역유형", "층", "세부위치", "설비_기기연계",
+    "보수분류", "상세내용", "긴급도", "SLA기한", "상태", "처리주체",
+    "처리메모", "사진URL", "신고자", "완료일시", "예상_확정비용",
+    "현장공개_메모", "완료사진_URL", "최종업데이트일시",
+]
+
+QR_ZONE_CATALOG: Dict[str, Dict[str, str]] = {
+    "7F_M_WC": {"구역유형": "화장실", "층": "7F", "세부위치": "7층 남자화장실", "설비_기기연계": "비데·소변기센서", "보수분류": "소변기/비데 보수"},
+    "7F_F_WC": {"구역유형": "화장실", "층": "7F", "세부위치": "7층 여자화장실", "설비_기기연계": "비데(82대)", "보수분류": "대변기/비데 보수"},
+    "6F_M_WC": {"구역유형": "화장실", "층": "6F", "세부위치": "6층 남자화장실", "설비_기기연계": "비데·소변기센서", "보수분류": "소변기/비데 보수"},
+    "6F_F_WC": {"구역유형": "화장실", "층": "6F", "세부위치": "6층 여자화장실", "설비_기기연계": "비데(82대)", "보수분류": "대변기/비데 보수"},
+    "5F_WC": {"구역유형": "화장실", "층": "5F", "세부위치": "5층 화장실", "설비_기기연계": "비데(82대)", "보수분류": "화장실 보수"},
+    "3F_WC": {"구역유형": "화장실", "층": "3F", "세부위치": "3층 화장실", "설비_기기연계": "비데(82대)", "보수분류": "화장실 보수"},
+    "2F_WC": {"구역유형": "화장실", "층": "2F", "세부위치": "2층 화장실", "설비_기기연계": "비데(82대)", "보수분류": "화장실 보수"},
+    "4F_BAJA_3": {"구역유형": "바자관", "층": "4F", "세부위치": "4-3관", "설비_기기연계": "책상·스탠드·공조", "보수분류": "자습관 책상/의자/스탠드"},
+    "4F_BAJA_1": {"구역유형": "바자관", "층": "4F", "세부위치": "4-1관", "설비_기기연계": "책상·스탠드·공조", "보수분류": "자습관 책상/의자/스탠드"},
+    "3F_BAJA_1": {"구역유형": "바자관", "층": "3F", "세부위치": "3-1관", "설비_기기연계": "책상·스탠드·공조", "보수분류": "자습관 책상/의자/스탠드"},
+    "5F_ICE": {"구역유형": "주요설비", "층": "5F", "세부위치": "5층 제빙기 (ICE CUBIC CIM-100Q)", "설비_기기연계": "제빙기", "보수분류": "제빙기 이상"},
+    "4F_HOT": {"구역유형": "주요설비", "층": "4F", "세부위치": "4층 온수기", "설비_기기연계": "온수기", "보수분류": "온수기 이상"},
+    "COPIER_6F": {"구역유형": "주요설비", "층": "6F", "세부위치": "6층 교무실 고속복합기", "설비_기기연계": "고속복합기(13대)", "보수분류": "복합기/토너 장애"},
+    "COPIER_7F": {"구역유형": "주요설비", "층": "7F", "세부위치": "7층 교무실 고속복합기", "설비_기기연계": "고속복합기(13대)", "보수분류": "복합기/토너 장애"},
+}
+
+LOCAL_FILE_MAP: Dict[str, Path] = {
+    SHEET_MASTER: DATA_DIR / "consumables_master.json",
+    SHEET_LEDGER: DATA_DIR / "consumables_ledger.json",
+    SHEET_AUDIT: DATA_DIR / "daily_audit.json",
+    SHEET_PURCHASE_REQUESTS: DATA_DIR / "purchase_requests.json",
+    SHEET_TICKETS: DATA_DIR / "facility_tickets.json",
+}
+
+_GS_CACHE: Dict[str, Any] = {"bundle": None, "ts": 0.0}
+_SECRETS_CACHE: Optional[Dict[str, Any]] = None
+
+
+def kst_now() -> datetime:
+    return datetime.now(KST)
+
+
+def get_kst_now() -> str:
+    return kst_now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def to_float(v: Any, default: float = 0.0) -> float:
+    try:
+        s = str(v if v is not None else "").replace(",", "").strip()
+        if not s:
+            return default
+        return float(s)
+    except Exception:
+        return default
+
+
+def to_int(v: Any, default: int = 0) -> int:
+    return int(round(to_float(v, float(default))))
+
+
+def to_bool(v: Any, default: bool = False) -> bool:
+    if isinstance(v, bool):
+        return v
+    s = str(v if v is not None else "").strip().lower()
+    if s in {"true", "1", "y", "yes", "예", "대상", "노출", "on", "checked"}:
+        return True
+    if s in {"false", "0", "n", "no", "아니오", "제외", "숨김", "off"}:
+        return False
+    return default
+
+
+def normalize_battery_name(raw_name: Any) -> str:
+    """용도 구분 표현(소변기·센서 등)을 표준 'AA 건전지' / 'AAA 건전지' 2종으로 정규화합니다."""
+    s = str(raw_name or "").strip()
+    if not s:
+        return ""
+    low = re.sub(r"\s+", " ", s.lower())
+    if any(tok in low for tok in ("건전지", "배터리", "battery", "알카라인", "에너자이저", "듀라셀", "벡셀")) or re.search(r"\b(aa|aaa)\b", low):
+        if "aaa" in low or "트리플" in low or "3a" in low:
+            return "AAA 건전지"
+        if "aa" in low or "소변기" in low or "센서" in low or "더블" in low or "2a" in low:
+            return "AA 건전지"
+    return s
+
+
+def infer_unit_spec(name: str) -> Dict[str, Any]:
+    s = str(name or "").strip()
+    if "a4" in s.lower() or "복사용지" in s:
+        return {"mode": "박스+낱개 병행", "box_u": "박스", "piece_u": "권", "pack_qty": 5}
+    if s in ("AA 건전지", "AAA 건전지") or "건전지" in s:
+        return {"mode": "박스+낱개 병행", "box_u": "박스", "piece_u": "개", "pack_qty": 24}
+    if "보드마카" in s or "마카" in s:
+        return {"mode": "박스+낱개 병행", "box_u": "박스", "piece_u": "자루", "pack_qty": 12}
+    if "핸드타월" in s or "점보롤" in s or "휴지" in s or "각티슈" in s:
+        return {"mode": "박스+낱개 병행", "box_u": "박스", "piece_u": "팩" if "핸드" in s else "개", "pack_qty": 20 if "핸드" in s else 12}
+    if "요석" in s or "세제" in s or "물티슈" in s:
+        return {"mode": "낱개 전용", "box_u": "박스", "piece_u": "통" if "요석" in s else "개", "pack_qty": 1}
+    return {"mode": "낱개 전용", "box_u": "박스", "piece_u": "개", "pack_qty": 1}
+
+
+def decompose_pieces(total_pieces: Any, pack_qty: Any) -> Tuple[int, int]:
+    tot = max(0, to_int(total_pieces, 0))
+    pq = max(1, to_int(pack_qty, 1))
+    if pq <= 1:
+        return 0, tot
+    return tot // pq, tot % pq
+
+
+def compose_total_pieces(boxes: Any, pieces: Any, pack_qty: Any, mode: str = "박스+낱개 병행") -> int:
+    b = max(0, to_int(boxes, 0))
+    p = max(0, to_int(pieces, 0))
+    pq = max(1, to_int(pack_qty, 1))
+    if mode == "박스 전용":
+        return b * pq
+    if mode == "낱개 전용":
+        return p
+    return b * pq + p
+
+
+def format_stock_text(
+    total_pieces: Any,
+    pack_qty: Any = 1,
+    box_u: str = "박스",
+    piece_u: str = "개",
+    mode: str = "박스+낱개 병행",
+) -> str:
+    tot = max(0, to_int(total_pieces, 0))
+    pq = max(1, to_int(pack_qty, 1))
+    if mode == "낱개 전용" or pq <= 1:
+        return f"{tot}{piece_u}"
+    b, r = decompose_pieces(tot, pq)
+    if mode == "박스 전용":
+        return f"{b}{box_u} ({tot}{piece_u})"
+    if b > 0 and r > 0:
+        return f"{b}{box_u} {r}{piece_u} (총 {tot}{piece_u})"
+    if b > 0:
+        return f"{b}{box_u} (총 {tot}{piece_u})"
+    return f"{r}{piece_u}"
+
+
+def _load_secrets_dict() -> Dict[str, Any]:
+    global _SECRETS_CACHE
+    if _SECRETS_CACHE is not None:
+        return _SECRETS_CACHE
+    merged: Dict[str, Any] = {}
+    candidates = [
+        BASE_DIR / ".streamlit" / "secrets.toml",
+        WORKSPACE_ROOT / "academy_ops_hub" / ".streamlit" / "secrets.toml",
+        Path.home() / ".streamlit" / "secrets.toml",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                data = tomllib.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        merged.setdefault(k, v)
+            except Exception:
+                continue
+    _SECRETS_CACHE = merged
+    return merged
+
+
+def get_gemini_api_key() -> str:
+    for env_k in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.getenv(env_k, "").strip()
+        if val:
+            return val
+    sec = _load_secrets_dict()
+    for sec_k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key"):
+        val = str(sec.get(sec_k, "") or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _parse_service_account_payload(raw_val: str) -> Optional[Dict[str, Any]]:
+    raw = (raw_val or "").strip()
+    if not raw:
+        return None
+    candidates = [raw]
+    if not raw.startswith("{"):
+        try:
+            decoded = base64.b64decode(raw).decode("utf-8")
+            candidates.insert(0, decoded)
+        except Exception:
+            pass
+    for cand in candidates:
+        try:
+            d = json.loads(cand)
+            if isinstance(d, dict) and d.get("client_email"):
+                if isinstance(d.get("private_key"), str) and "\\n" in d["private_key"]:
+                    d["private_key"] = d["private_key"].replace("\\n", "\n")
+                return d
+        except Exception:
+            continue
+    return None
+
+
+def _find_creds_dict() -> Optional[Dict[str, Any]]:
+    # 1순위 (클라우드 환경): GOOGLE_SERVICE_ACCOUNT_JSON (원문 JSON 또는 Base64) 및 GCP_CREDENTIALS
+    for env_key in ("GOOGLE_SERVICE_ACCOUNT_JSON", "GCP_CREDENTIALS"):
+        parsed = _parse_service_account_payload(os.getenv(env_key, ""))
+        if parsed:
+            return parsed
+
+    # 2순위 (로컬 개발 환경): credentials.json / service_account.json / secrets.toml
+    for p in (
+        BASE_DIR / "credentials.json",
+        BASE_DIR / "service_account.json",
+        WORKSPACE_ROOT / "academy_ops_hub" / "credentials.json",
+        WORKSPACE_ROOT / "academy_ops_hub" / "service_account.json",
+    ):
+        if p.is_file():
+            try:
+                parsed = _parse_service_account_payload(p.read_text(encoding="utf-8"))
+                if parsed:
+                    return parsed
+            except Exception:
+                pass
+    sec = _load_secrets_dict()
+    if isinstance(sec.get("gcp_service_account"), dict) and sec["gcp_service_account"].get("client_email"):
+        return dict(sec["gcp_service_account"])
+    return None
+
+
+def _call_retry(fn, max_retries: int = 3, base_delay: float = 0.8):
+    last_exc = None
+    for att in range(max_retries):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if att < max_retries - 1:
+                time.sleep(base_delay * (2 ** att))
+    raise last_exc
+
+
+def get_google_bundle(force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+    now_ts = time.time()
+    if not force_refresh and _GS_CACHE.get("bundle") and (now_ts - float(_GS_CACHE.get("ts", 0.0))) < 180.0:
+        return _GS_CACHE["bundle"]
+    creds_dict = _find_creds_dict()
+    if not creds_dict:
+        return None
+    try:
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/drive.readonly",
+        ]
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        gc = gspread.authorize(creds)
+        sheet_id = os.getenv("GOOGLE_SHEET_ID", "").strip()
+        sh = _call_retry(lambda: gc.open_by_key(sheet_id) if sheet_id else gc.open(SPREADSHEET_TITLE))
+        drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+        bundle = {"gc": gc, "sh": sh, "drive": drive}
+        _GS_CACHE["bundle"] = bundle
+        _GS_CACHE["ts"] = now_ts
+        return bundle
+    except Exception:
+        return None
+
+
+def _backup_csv(sheet_name: str, df: pd.DataFrame) -> None:
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9가-힣_-]", "_", sheet_name)
+        ts = kst_now().strftime("%Y%m%d_%H%M%S")
+        (BACKUP_DIR / f"{safe}_{ts}.csv").write_text(df.to_csv(index=False), encoding="utf-8-sig")
+    except Exception:
+        pass
+
+
+def _read_local_df(sheet_title: str, columns: List[str]) -> pd.DataFrame:
+    lp = LOCAL_FILE_MAP.get(sheet_title)
+    if not lp or not lp.is_file():
+        return pd.DataFrame(columns=columns)
+    try:
+        raw = json.loads(lp.read_text(encoding="utf-8"))
+        df = pd.DataFrame(raw) if isinstance(raw, list) and raw else pd.DataFrame(columns=columns)
+        for c in columns:
+            if c not in df.columns:
+                df[c] = ""
+        return df[columns].copy()
+    except Exception:
+        return pd.DataFrame(columns=columns)
+
+
+def _write_local_df(sheet_title: str, df: pd.DataFrame, columns: List[str]) -> None:
+    lp = LOCAL_FILE_MAP.get(sheet_title)
+    if not lp:
+        return
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        clean = df.copy()
+        for c in columns:
+            if c not in clean.columns:
+                clean[c] = ""
+        clean = clean[columns].copy()
+        tmp = lp.with_suffix(".tmp")
+        tmp.write_text(clean.to_json(orient="records", force_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(lp)
+    except Exception:
+        pass
+
+
+def read_ws_df(title: str, columns: List[str]) -> pd.DataFrame:
+    bundle = get_google_bundle()
+    if bundle:
+        sh = bundle["sh"]
+        try:
+            ws = _call_retry(lambda: sh.worksheet(title))
+            vals = _call_retry(lambda: ws.get_all_values())
+            if vals and len(vals) >= 2:
+                df = pd.DataFrame(vals[1:], columns=[str(h).strip() for h in vals[0]])
+                for c in columns:
+                    if c not in df.columns:
+                        df[c] = ""
+                df = df[columns].copy()
+                _write_local_df(title, df, columns)
+                return df
+            if vals and len(vals) == 1:
+                return pd.DataFrame(columns=columns)
+        except Exception:
+            try:
+                ws = _call_retry(lambda: sh.add_worksheet(title=title, rows=500, cols=len(columns) + 2))
+                _call_retry(lambda: ws.update([columns], value_input_option="USER_ENTERED"))
+            except Exception:
+                pass
+    return _read_local_df(title, columns)
+
+
+def overwrite_ws_df(title: str, df: pd.DataFrame, columns: List[str]) -> Tuple[bool, str]:
+    clean = df.copy()
+    for c in columns:
+        if c not in clean.columns:
+            clean[c] = ""
+    clean = clean[columns].copy()
+    _write_local_df(title, clean, columns)
+    if clean.empty:
+        return False, "0행 데이터 덮어쓰기 차단"
+
+    bundle = get_google_bundle()
+    if not bundle:
+        return True, f"로컬({title}) 저장 완료"
+    sh = bundle["sh"]
+    try:
+        try:
+            ws = _call_retry(lambda: sh.worksheet(title))
+            old_vals = _call_retry(lambda: ws.get_all_values())
+            if old_vals and len(old_vals) >= 2:
+                _backup_csv(title, pd.DataFrame(old_vals[1:], columns=old_vals[0]))
+        except Exception:
+            ws = _call_retry(lambda: sh.add_worksheet(title=title, rows=500, cols=len(columns) + 2))
+        mat = [columns] + clean.fillna("").astype(str).values.tolist()
+        _call_retry(lambda: ws.clear())
+        _call_retry(lambda: ws.update(mat, value_input_option="USER_ENTERED"))
+        return True, f"Google Sheets({title}) 저장"
+    except Exception as exc:
+        return True, f"로컬 저장 완료 (시트 오프라인: {exc})"
+
+
+def append_ws_row(title: str, row_dict: Dict[str, Any], columns: Optional[List[str]] = None) -> Tuple[bool, str]:
+    cols = columns or list(row_dict.keys())
+    cur_local = _read_local_df(title, cols)
+    new_row_df = pd.DataFrame([{c: row_dict.get(c, "") for c in cols}])
+    merged_local = pd.concat([cur_local, new_row_df], ignore_index=True) if not cur_local.empty else new_row_df
+    _write_local_df(title, merged_local, cols)
+
+    bundle = get_google_bundle()
+    if not bundle:
+        return True, f"로컬({title}) 추가 완료"
+    sh = bundle["sh"]
+    try:
+        try:
+            ws = _call_retry(lambda: sh.worksheet(title))
+            headers = _call_retry(lambda: ws.row_values(1))
+        except Exception:
+            ws = _call_retry(lambda: sh.add_worksheet(title=title, rows=500, cols=len(cols) + 2))
+            _call_retry(lambda: ws.update([cols], value_input_option="USER_ENTERED"))
+            headers = cols
+        ordered_cols = headers if headers else cols
+        row_vals = [str(row_dict.get(c, "")) for c in ordered_cols]
+        _call_retry(lambda: ws.append_row(row_vals, value_input_option="USER_ENTERED"))
+        return True, f"Google Sheets({title}) 추가 완료"
+    except Exception as exc:
+        return True, f"로컬 저장 완료 (시트 오프라인: {exc})"
+
+
+def load_ops_field_settings() -> Dict[str, Any]:
+    fp = DATA_DIR / "field_ops_settings.json"
+    if fp.is_file():
+        try:
+            d = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {}
+
+
+def load_config_map() -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    bundle = get_google_bundle()
+    if bundle:
+        cfg_df = read_ws_df(SHEET_CONFIG, ["카테고리", "항목값"])
+        for _, r in cfg_df.iterrows():
+            k = str(r.get("카테고리", "")).strip()
+            v = str(r.get("항목값", "")).strip().strip('"').strip("'")
+            if k and v:
+                out[k] = v
+    ops_s = load_ops_field_settings()
+    for k in ("assistant_pin", "assistant_token", "weekday_deadline", "weekend_deadline"):
+        if ops_s.get(k) and k not in out:
+            out[k] = str(ops_s[k]).strip()
+    return out
+
+
+def get_expected_auth_cfg() -> Tuple[str, str]:
+    cfg = load_config_map()
+    env_pin = os.getenv("STAFF_PIN", "").strip() or os.getenv("RSDC_ASSISTANT_PIN", "").strip()
+    env_tok = os.getenv("STAFF_TOKEN", "").strip() or os.getenv("RSDC_ASSISTANT_TOKEN", "").strip()
+    pin = env_pin or str(cfg.get("assistant_pin") or "2026").strip()
+    tok = env_tok or str(cfg.get("assistant_token") or hashlib.sha256(b"rsdc_inven_2026").hexdigest()[:16]).strip()
+    return pin, tok
+
+
+def get_dooray_webhook_url() -> str:
+    for env_k in ("DOORAY_WEBHOOK_URL", "DOORAY_FACILITY_WEBHOOK_URL"):
+        val = os.getenv(env_k, "").strip()
+        if val.startswith("http"):
+            return val
+    sec = _load_secrets_dict()
+    for k in ("DOORAY_FACILITY_WEBHOOK_URL", "dooray_facility_webhook_url", "DOORAY_WEBHOOK_URL", "dooray_webhook_url"):
+        val = str(sec.get(k, "") or "").strip()
+        if val.startswith("http"):
+            return val
+    cfg = load_config_map()
+    for k in ("dooray_webhook_url", "두레이웹훅", "두레이_웹훅"):
+        v = cfg.get(k, "")
+        if v.startswith("http"):
+            return v
+    return ""
+
+
+def send_dooray_message(title: str, body: str, color: str = "#2563EB") -> Tuple[bool, str]:
+    url = get_dooray_webhook_url()
+    if not url:
+        return False, "두레이 웹훅 URL 미설정"
+    try:
+        payload = {
+            "botName": "러셀대치 현장 앱",
+            "text": f"📣 **{title}** ({get_kst_now()})",
+            "attachments": [{"title": title, "text": body.strip(), "color": color}],
+        }
+        resp = requests.post(url, json=payload, headers={"Content-Type": "application/json; charset=utf-8"}, timeout=8)
+        if 200 <= resp.status_code < 300:
+            return True, f"HTTP {resp.status_code}"
+        return False, f"HTTP {resp.status_code}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: str = "field") -> str:
+    if not file_bytes:
+        return ""
+    img_bytes = file_bytes
+    mime_type = "image/jpeg"
+    try:
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(file_bytes))
+        img.thumbnail((1200, 1200))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=78, optimize=True)
+        img_bytes = buf.getvalue()
+    except Exception:
+        pass
+
+    ts = kst_now().strftime("%Y%m%d_%H%M%S")
+    out_name = f"{prefix}_{ts}_{uuid.uuid4().hex[:5]}.jpg"
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    (UPLOAD_DIR / out_name).write_bytes(img_bytes)
+
+    bundle = get_google_bundle()
+    if bundle and bundle.get("drive") is not None:
+        try:
+            drive = bundle["drive"]
+            meta: Dict[str, Any] = {"name": out_name}
+            folder_id = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+            if folder_id:
+                meta["parents"] = [folder_id]
+            media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype=mime_type, resumable=False)
+            created = drive.files().create(body=meta, media_body=media, fields="id,webViewLink").execute()
+            fid = str(created.get("id") or "").strip()
+            if fid:
+                try:
+                    drive.permissions().create(fileId=fid, body={"role": "reader", "type": "anyone"}).execute()
+                except Exception:
+                    pass
+                return f"https://drive.google.com/thumbnail?id={fid}&sz=w1200"
+        except Exception:
+            pass
+
+    return f"/api/uploads/{out_name}"
+
+
+def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame(columns=MASTER_COLUMNS)
+    out = df.copy()
+    for col in MASTER_COLUMNS:
+        if col not in out.columns:
+            out[col] = ""
+    for i, r in out.iterrows():
+        nm = normalize_battery_name(r.get("품목명", ""))
+        out.at[i, "품목명"] = nm
+        spec = infer_unit_spec(nm)
+        mode = str(r.get("실사_입력단위") or "").strip()
+        if mode not in ("박스 전용", "낱개 전용", "박스+낱개 병행"):
+            mode = spec["mode"]
+        out.at[i, "실사_입력단위"] = mode
+        out.at[i, "박스_단위명"] = str(r.get("박스_단위명") or "").strip() or spec["box_u"]
+        out.at[i, "낱개_단위명"] = str(r.get("낱개_단위명") or "").strip() or spec["piece_u"] or str(r.get("단위") or "개")
+        pq = max(1, to_int(r.get("박스당_입수량"), spec["pack_qty"]))
+        out.at[i, "박스당_입수량"] = pq
+        loc = str(r.get("보관장소") or "").strip() or DEFAULT_STORAGE_LOCATION
+        out.at[i, "보관장소"] = loc
+        tot = to_int(r.get("현재고_총낱개환산"), -1)
+        if tot < 0:
+            tot = to_int(r.get("현재고_합계"), 0)
+        b_cnt, p_cnt = decompose_pieces(tot, pq)
+        out.at[i, "현재고_박스"] = b_cnt
+        out.at[i, "현재고_잔여낱개"] = p_cnt
+        out.at[i, "현재고_총낱개환산"] = tot
+        out.at[i, "현재고_합계"] = tot
+        out.at[i, "현장앱_노출"] = True if str(r.get("현장앱_노출", "")).strip() == "" else to_bool(r.get("현장앱_노출"), True)
+        out.at[i, "조교_일일마감실사"] = to_bool(r.get("조교_일일마감실사"), False)
+        out.at[i, "실사_대상층"] = str(r.get("실사_대상층") or "").strip() or ",".join(FLOOR_COLUMNS)
+        out.at[i, "안전재고_기준"] = max(0, to_int(r.get("안전재고_기준"), 5))
+    return out[MASTER_COLUMNS].copy()
+
+
+def search_master_stock_matches(query_text: str, master_df: pd.DataFrame) -> List[Dict[str, Any]]:
+    raw = str(query_text or "").strip()
+    if not raw or master_df.empty:
+        return []
+    norm_q = normalize_battery_name(raw)
+    clean_words = [
+        w for w in re.split(r"[\s/,_\-\(\)\[\]]+", norm_q.lower())
+        if len(w) >= 2 and w not in {"구매", "요청", "추가", "박스", "세트", "대용량"}
+    ]
+    if "aa" in norm_q.lower() or "aaa" in norm_q.lower():
+        clean_words.append("건전지")
+
+    results: List[Dict[str, Any]] = []
+    for _, r in master_df.iterrows():
+        nm = normalize_battery_name(r.get("품목명", ""))
+        cat = str(r.get("카테고리", "")).strip()
+        nm_low = nm.lower()
+        score = 0
+        if nm_low == norm_q.lower():
+            score += 100
+        elif norm_q.lower() in nm_low or nm_low in norm_q.lower():
+            score += 60
+        for w in clean_words:
+            if w in nm_low or w in cat.lower():
+                score += 20
+        if score <= 0:
+            continue
+        tot = to_int(r.get("현재고_총낱개환산", r.get("현재고_합계", 0)), 0)
+        pq = max(1, to_int(r.get("박스당_입수량"), 1))
+        mode = str(r.get("실사_입력단위") or "박스+낱개 병행")
+        box_u = str(r.get("박스_단위명") or "박스")
+        piece_u = str(r.get("낱개_단위명") or r.get("단위") or "개")
+        b_cnt, p_rem = decompose_pieces(tot, pq)
+        results.append({
+            "score": score,
+            "품목ID": str(r.get("품목ID", "")),
+            "품목명": nm,
+            "보관장소": str(r.get("보관장소") or DEFAULT_STORAGE_LOCATION).strip() or DEFAULT_STORAGE_LOCATION,
+            "실사_입력단위": mode,
+            "박스_단위명": box_u,
+            "낱개_단위명": piece_u,
+            "박스당_입수량": pq,
+            "현재고_박스": b_cnt,
+            "현재고_잔여낱개": p_rem,
+            "현재고_총낱개환산": tot,
+            "포맷수량": format_stock_text(tot, pq, box_u, piece_u, mode),
+            "2F_재고": to_int(r.get("2F_재고"), 0),
+            "6F_재고": to_int(r.get("6F_재고"), 0),
+            "7F_재고": to_int(r.get("7F_재고"), 0),
+            "바자관_재고": to_int(r.get("바자관_재고"), 0),
+        })
+    results.sort(key=lambda x: (-x["score"], -x["현재고_총낱개환산"]))
+    return results
+
+
+def _link_bidet_or_copier_if_matched(ticket_id: str, floor: str, loc: str, equip: str, desc: str, reporter: str) -> str:
+    joined = f"{equip} {desc}"
+    if any(k in joined for k in ("비데", "노즐", "변기")):
+        bundle = get_google_bundle()
+        if bundle:
+            try:
+                bm = read_ws_df(SHEET_BIDET_MASTER, ["기기번호", "설치구역", "층", "세부위치", "모델명", "사용상태", "비고"])
+                cand = bm[bm["층"].astype(str).str.contains(floor.replace("F", "").replace("층", ""), na=False)] if floor and not bm.empty else bm
+                dev = str(cand.iloc[0]["기기번호"]) if not cand.empty else "비데-01"
+                bh_cols = ["이력ID", "기기번호", "층", "위치", "점검일", "고장증상", "조치내용", "유무상구분", "예상_확정수리비", "수리완료여부", "비고", "등록일시"]
+                append_ws_row(
+                    SHEET_BIDET_HISTORY,
+                    {
+                        "이력ID": f"BDH_{kst_now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}",
+                        "기기번호": dev,
+                        "층": floor or "화장실",
+                        "위치": loc or "현장QR",
+                        "점검일": kst_now().strftime("%Y-%m-%d"),
+                        "고장증상": f"[현장QR:{ticket_id}] {desc[:60]}",
+                        "조치내용": "",
+                        "유무상구분": "유상",
+                        "예상_확정수리비": 0,
+                        "수리완료여부": "미완료",
+                        "비고": f"신고자:{reporter}",
+                        "등록일시": get_kst_now(),
+                    },
+                    columns=bh_cols,
+                )
+                return f"02_assets 비데({dev}) 자동 연계됨"
+            except Exception:
+                pass
+        return "02_assets 비데(82대) 점검이력 태깅됨"
+    if any(k in joined for k in ("복합기", "프린터", "토너", "용지걸림")):
+        return "02_assets 고속복합기(13대) 장애 태깅됨"
+    return ""
+
+
+def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
+    master_raw = read_ws_df(SHEET_MASTER, MASTER_COLUMNS)
+    master_df = normalize_master_df(master_raw)
+    tickets_df = read_ws_df(SHEET_TICKETS, TICKET_COLUMNS)
+    today_s = kst_now().strftime("%Y-%m-%d")
+
+    audit_items: List[Dict[str, Any]] = []
+    stock_items: List[Dict[str, Any]] = []
+    submitted_floors: Dict[str, Dict[str, Any]] = {}
+
+    if include_private:
+        audit_df = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
+        ledger_df = read_ws_df(SHEET_LEDGER, LEDGER_COLUMNS)
+        today_audits = audit_df[audit_df["실사일자"].astype(str).str.strip() == today_s] if not audit_df.empty else pd.DataFrame()
+
+        in_today_map: Dict[Tuple[str, str], int] = {}
+        if not ledger_df.empty:
+            for _, lr in ledger_df.iterrows():
+                if str(lr.get("구분", "")).strip() == "입고" and str(lr.get("거래일시", "")).startswith(today_s):
+                    nm = normalize_battery_name(lr.get("품목명", ""))
+                    fl = str(lr.get("대상층", "")).strip() or "전층"
+                    in_today_map[(fl, nm)] = in_today_map.get((fl, nm), 0) + max(0, to_int(lr.get("수량변동"), 0))
+
+        prev_audit_map: Dict[Tuple[str, str], int] = {}
+        if not audit_df.empty:
+            hist = audit_df[audit_df["실사일자"].astype(str).str.strip() < today_s]
+            for _, ar in hist.iterrows():
+                fl = str(ar.get("대상층", "")).strip()
+                nm = normalize_battery_name(ar.get("품목명", ""))
+                prev_audit_map[(fl, nm)] = to_int(ar.get("금일마감수량"), 0)
+
+        for fl in FLOOR_COLUMNS:
+            fl_aud = today_audits[today_audits["대상층"].astype(str).str.strip() == fl] if not today_audits.empty else pd.DataFrame()
+            if not fl_aud.empty:
+                last_r = fl_aud.iloc[-1]
+                submitted_floors[fl] = {
+                    "submitted": True,
+                    "time": str(last_r.get("실사시각", "")),
+                    "auditor": str(last_r.get("실사자", "")),
+                    "count": int(len(fl_aud)),
+                }
+
+        for _, mr in master_df.iterrows():
+            if not bool(mr.get("조교_일일마감실사")):
+                continue
+            item_nm = str(mr.get("품목명", "")).strip()
+            item_id = str(mr.get("품목ID", "")).strip()
+            mode = str(mr.get("실사_입력단위", "박스+낱개 병행"))
+            pack_qty = max(1, to_int(mr.get("박스당_입수량"), 1))
+            box_u = str(mr.get("박스_단위명") or "박스")
+            piece_u = str(mr.get("낱개_단위명") or "개")
+            safe_std = to_int(mr.get("안전재고_기준"), 5)
+            loc_str = str(mr.get("보관장소") or DEFAULT_STORAGE_LOCATION)
+            guide = str(mr.get("단위안내") or "").strip()
+            raw_targets = [x.strip() for x in re.split(r"[,/|\s]+", str(mr.get("실사_대상층") or "")) if x.strip() in FLOOR_COLUMNS]
+            target_floors = raw_targets or list(FLOOR_COLUMNS)
+
+            for fl in target_floors:
+                fl_col = FLOOR_LABEL_TO_COL[fl]
+                cur_fl_qty = to_int(mr.get(fl_col), 0)
+                prev_qty = prev_audit_map.get((fl, item_nm), cur_fl_qty)
+                in_qty = in_today_map.get((fl, item_nm), 0)
+
+                today_hit = (
+                    today_audits[(today_audits["대상층"].astype(str).str.strip() == fl) & (today_audits["품목명"].apply(normalize_battery_name) == item_nm)]
+                    if not today_audits.empty
+                    else pd.DataFrame()
+                )
+                if not today_hit.empty:
+                    tr = today_hit.iloc[-1]
+                    b_init = to_int(tr.get("금일마감_박스"), 0)
+                    p_init = to_int(tr.get("금일마감_낱개"), 0)
+                    prev_qty = to_int(tr.get("전일마감수량"), prev_qty)
+                    reason_init = str(tr.get("비고") or "")
+                    already_confirmed = True
+                else:
+                    b_init, p_init = decompose_pieces(prev_qty, pack_qty)
+                    if mode == "낱개 전용":
+                        b_init, p_init = 0, prev_qty
+                    elif mode == "박스 전용":
+                        b_init, p_init = (prev_qty // pack_qty), 0
+                    reason_init = ""
+                    already_confirmed = False
+
+                audit_items.append({
+                    "key": f"{fl}::{item_id or item_nm}",
+                    "floor": fl,
+                    "품목ID": item_id,
+                    "품목명": item_nm,
+                    "카테고리": str(mr.get("카테고리", "")),
+                    "보관장소": loc_str,
+                    "실사_입력단위": mode,
+                    "박스_단위명": box_u,
+                    "낱개_단위명": piece_u,
+                    "박스당_입수량": pack_qty,
+                    "안전재고_기준": safe_std,
+                    "단위안내": guide,
+                    "전일마감수량": prev_qty,
+                    "금일입고량": in_qty,
+                    "초기_박스": b_init,
+                    "초기_낱개": p_init,
+                    "기제출사유": reason_init,
+                    "기제출여부": already_confirmed,
+                })
+
+    for _, mr in master_df.iterrows():
+        if not bool(mr.get("현장앱_노출")):
+            continue
+        tot = to_int(mr.get("현재고_총낱개환산", mr.get("현재고_합계", 0)), 0)
+        pq = max(1, to_int(mr.get("박스당_입수량"), 1))
+        mode = str(mr.get("실사_입력단위", "박스+낱개 병행"))
+        box_u = str(mr.get("박스_단위명") or "박스")
+        piece_u = str(mr.get("낱개_단위명") or "개")
+        safe_std = to_int(mr.get("안전재고_기준"), 5)
+        if include_private:
+            stock_items.append({
+                "품목ID": str(mr.get("품목ID", "")),
+                "카테고리": str(mr.get("카테고리", "")),
+                "품목명": str(mr.get("품목명", "")),
+                "보관장소": str(mr.get("보관장소") or DEFAULT_STORAGE_LOCATION),
+                "실사_입력단위": mode,
+                "박스_단위명": box_u,
+                "낱개_단위명": piece_u,
+                "박스당_입수량": pq,
+                "현재고_총낱개환산": tot,
+                "포맷수량": format_stock_text(tot, pq, box_u, piece_u, mode),
+                "안전재고_기준": safe_std,
+                "부족여부": tot < safe_std,
+                "2F_재고": to_int(mr.get("2F_재고"), 0),
+                "6F_재고": to_int(mr.get("6F_재고"), 0),
+                "7F_재고": to_int(mr.get("7F_재고"), 0),
+                "바자관_재고": to_int(mr.get("바자관_재고"), 0),
+            })
+
+    tickets_out = format_tickets_list(tickets_df)
+    return {
+        "today": today_s,
+        "server_time": get_kst_now(),
+        "floors": FLOOR_COLUMNS,
+        "urgency_options": URGENCY_OPTIONS,
+        "qr_zones": QR_ZONE_CATALOG,
+        "audit_items": audit_items,
+        "submitted_floors": submitted_floors,
+        "stock_items": stock_items,
+        "tickets": tickets_out,
+    }
+
+
+def format_tickets_list(tickets_df: pd.DataFrame, limit: int = 50) -> List[Dict[str, Any]]:
+    if tickets_df is None or tickets_df.empty:
+        return []
+    records = tickets_df.fillna("").to_dict(orient="records")
+    # 최신 접수가 위로 오도록 정렬 (접수일시 기준 내림차순)
+    records.sort(key=lambda r: str(r.get("접수일시", "")), reverse=True)
+    out: List[Dict[str, Any]] = []
+    for r in records[:limit]:
+        raw_rep = str(r.get("사진URL", "") or "")
+        rep_photos = [u.strip() for u in re.split(r"[\n,]+", raw_rep) if u.strip()]
+        raw_done = str(r.get("완료사진_URL", "") or "")
+        done_photos = [u.strip() for u in re.split(r"[\n,]+", raw_done) if u.strip()]
+        out.append({
+            "티켓ID": str(r.get("티켓ID", "")),
+            "접수일시": str(r.get("접수일시", "")),
+            "구역유형": str(r.get("구역유형", "")),
+            "층": str(r.get("층", "")),
+            "세부위치": str(r.get("세부위치", "")),
+            "설비_기기연계": str(r.get("설비_기기연계", "")),
+            "보수분류": str(r.get("보수분류", "")),
+            "상세내용": str(r.get("상세내용", "")),
+            "긴급도": str(r.get("긴급도", "")),
+            "SLA기한": str(r.get("SLA기한", "")),
+            "상태": str(r.get("상태", "접수완료")) or "접수완료",
+            "처리주체": str(r.get("처리주체", "자체 조치")),
+            "신고자": str(r.get("신고자", "")),
+            "완료일시": str(r.get("완료일시", "")),
+            "현장공개_메모": str(r.get("현장공개_메모", "")),
+            "최종업데이트일시": str(r.get("최종업데이트일시", "")),
+            "report_photos": rep_photos,
+            "completion_photos": done_photos,
+        })
+    return out
+
+
+def submit_daily_audit_payload(
+    auditor_name: str,
+    target_floors: List[str],
+    entries: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    now_dt = kst_now()
+    today_s = now_dt.strftime("%Y-%m-%d")
+    time_s = now_dt.strftime("%H:%M")
+    auditor = (auditor_name or "").strip() or "마감조교"
+
+    cur_a = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
+    cur_m = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS))
+
+    clean_floors = [f for f in (target_floors or []) if f in FLOOR_COLUMNS]
+    if not clean_floors:
+        clean_floors = sorted({str(e.get("floor", "")).strip() for e in entries if str(e.get("floor", "")).strip() in FLOOR_COLUMNS})
+
+    if not cur_a.empty and clean_floors:
+        keep_mask = ~((cur_a["실사일자"].astype(str).str.strip() == today_s) & (cur_a["대상층"].astype(str).str.strip().isin(clean_floors)))
+        cur_a = cur_a[keep_mask].copy()
+
+    master_lookup: Dict[str, int] = {}
+    for idx_m, mr in cur_m.iterrows():
+        master_lookup[normalize_battery_name(mr.get("품목명", ""))] = idx_m
+
+    new_rows: List[Dict[str, Any]] = []
+    summary_used: List[str] = []
+    abnormal_msgs: List[str] = []
+
+    for e in entries:
+        fl = str(e.get("floor", "")).strip()
+        if fl not in FLOOR_COLUMNS:
+            continue
+        nm = normalize_battery_name(e.get("품목명", ""))
+        mode = str(e.get("실사_입력단위", "박스+낱개 병행"))
+        pack_q = max(1, to_int(e.get("박스당_입수량"), 1))
+        box_u = str(e.get("박스_단위명") or "박스")
+        piece_u = str(e.get("낱개_단위명") or "개")
+        b_val = max(0, to_int(e.get("금일마감_박스"), 0))
+        p_val = max(0, to_int(e.get("금일마감_낱개"), 0))
+        prev_q = max(0, to_int(e.get("전일마감수량"), 0))
+        in_q = max(0, to_int(e.get("금일입고량"), 0))
+        safe_std = max(0, to_int(e.get("안전재고_기준"), 5))
+        reason_tag = str(e.get("급감_사유") or "").strip()
+
+        close_q = compose_total_pieces(b_val, p_val, pack_q, mode=mode)
+        used_q = (prev_q + in_q) - close_q
+        p_box, p_pcs = decompose_pieces(prev_q, pack_q)
+
+        is_abn = used_q >= max(5, int(prev_q * 0.45)) and prev_q > 0
+        abn_txt = f"🚨 이상감소({used_q:+d}{piece_u})" if is_abn else "정상"
+        if is_abn:
+            suffix = f" [{reason_tag}]" if reason_tag else ""
+            abnormal_msgs.append(f"{fl} {nm} (사용 {used_q}{piece_u}){suffix}")
+        if used_q != 0:
+            summary_used.append(
+                f"- [{fl}] {nm}: `{used_q:+d}{piece_u}` (금일 {format_stock_text(close_q, pack_q, box_u, piece_u, mode)})"
+            )
+
+        if nm in master_lookup:
+            idx_m = master_lookup[nm]
+            cur_m.at[idx_m, FLOOR_LABEL_TO_COL[fl]] = close_q
+            tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in FLOOR_COLUMNS)
+            tb, tr = decompose_pieces(tot_q, pack_q)
+            cur_m.at[idx_m, "현재고_박스"] = tb
+            cur_m.at[idx_m, "현재고_잔여낱개"] = tr
+            cur_m.at[idx_m, "현재고_총낱개환산"] = tot_q
+            cur_m.at[idx_m, "현재고_합계"] = tot_q
+            cur_m.at[idx_m, "수정일시"] = f"{today_s} {time_s}"
+
+        note_parts = ["현장정수실사"]
+        if reason_tag:
+            note_parts.append(f"급감사유:{reason_tag}")
+        new_rows.append({
+            "실사ID": f"AUD_{now_dt.strftime('%Y%m%d_%H%M')}_{uuid.uuid4().hex[:4].upper()}",
+            "실사일자": today_s,
+            "실사시각": time_s,
+            "대상층": fl,
+            "품목ID": str(e.get("품목ID", "")),
+            "품목명": nm,
+            "실사_입력단위": mode,
+            "전일마감_박스": p_box,
+            "전일마감_낱개": p_pcs,
+            "전일마감수량": prev_q,
+            "금일입고량": in_q,
+            "금일마감_박스": b_val,
+            "금일마감_낱개": p_val,
+            "금일마감수량": close_q,
+            "금일사용량": used_q,
+            "안전재고_기준": safe_std,
+            "이상로스여부": abn_txt,
+            "실사자": auditor,
+            "비고": " | ".join(note_parts),
+        })
+
+    if not new_rows:
+        return {"ok": False, "message": "제출할 실사 품목이 없습니다.", "count": 0}
+
+    merged_a = pd.concat([cur_a, pd.DataFrame(new_rows)], ignore_index=True) if not cur_a.empty else pd.DataFrame(new_rows)
+    ok_a, msg_a = overwrite_ws_df(SHEET_AUDIT, merged_a, AUDIT_COLUMNS)
+    ok_m, msg_m = overwrite_ws_df(SHEET_MASTER, cur_m, MASTER_COLUMNS)
+
+    low_m = cur_m[cur_m["현재고_합계"].apply(to_int) < cur_m["안전재고_기준"].apply(to_int)] if not cur_m.empty else pd.DataFrame()
+    low_lines = [
+        f"- **{lr['품목명']}**: 현재고 `{to_int(lr['현재고_합계'])}` < 안전기준 `{to_int(lr['안전재고_기준'])}` (보관: {lr.get('보관장소', DEFAULT_STORAGE_LOCATION)})"
+        for _, lr in low_m.iterrows()
+    ] or ["- 안전재고 미만 품목 없음"]
+
+    floors_label = ", ".join(clean_floors)
+    dooray_body = (
+        f"- **실사자 / 대상층:** `{auditor}` / `{floors_label}` ({today_s} {time_s})\n"
+        f"- **금일 주요 사용량:**\n" + ("\n".join(summary_used[:10]) or "- 전일 대비 변동 없음") + "\n"
+        + (f"- **⚠️ 이상 급감:** {', '.join(abnormal_msgs)}\n" if abnormal_msgs else "")
+        + "- **🚨 안전재고 미만 발주 필요 품목 목록:**\n" + "\n".join(low_lines[:8])
+    )
+    ok_d, msg_d = send_dooray_message(
+        title=f"[일일 마감실사 완료] {floors_label} ({auditor})",
+        body=dooray_body,
+        color="#DC2626" if (not low_m.empty or abnormal_msgs) else "#10B981",
+    )
+    return {
+        "ok": ok_a and ok_m,
+        "count": len(new_rows),
+        "floors": clean_floors,
+        "dooray_sent": ok_d,
+        "dooray_msg": msg_d,
+        "message": f"{floors_label} 마감실사 {len(new_rows)}건 제출 완료 ({msg_a})",
+    }

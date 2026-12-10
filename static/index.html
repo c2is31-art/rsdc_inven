@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>러셀대치 현장 앱</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand-wrap">
+      <span class="brand-badge">RSDC</span>
+      <span class="brand-title">러셀대치 현장 앱</span>
+    </div>
+    <div class="header-right">
+      <button type="button" id="btnAuthStatus" class="auth-pill">조교 인증</button>
+    </div>
+  </header>
+
+  <div id="pwaBanner" class="pwa-banner hidden">
+    <span>📱 <b>홈 화면에 추가</b>하면 앱처럼 1초 실행됩니다.</span>
+    <div class="pwa-actions">
+      <button type="button" id="btnPwaInstall" class="btn-secondary" style="min-height:32px;padding:0 8px;font-size:11px;">설치</button>
+      <button type="button" id="btnPwaDismiss" class="btn-secondary" style="min-height:32px;padding:0 8px;font-size:11px;">닫기</button>
+    </div>
+  </div>
+
+  <div id="toastBar" class="toast-bar hidden"></div>
+
+  <main class="main-container">
+    <!-- TAB 1: 마감실사 -->
+    <section id="tab-audit" class="tab-panel">
+      <div class="audit-sticky-progress">
+        <div class="progress-head">
+          <span id="auditProgressText">전체 진행률: 0 / 0 품목 확인 완료</span>
+          <span id="auditDraftBadge" style="font-size:11px;color:#64748B;">자동 임시저장</span>
+        </div>
+        <div class="progress-track">
+          <div id="auditProgressFill" class="progress-fill" style="width:0%"></div>
+        </div>
+        <div id="auditFloorChips" class="floor-chips"></div>
+      </div>
+
+      <div id="auditSubmittedBanner" class="audit-status-banner hidden"></div>
+      <div id="auditList"></div>
+    </section>
+
+    <!-- TAB 2: 구매요청 -->
+    <section id="tab-purchase" class="tab-panel hidden">
+      <div class="card">
+        <label class="field-label" for="buyUrl">🔗 쇼핑몰 링크 (쿠팡 · 네이버 등)</label>
+        <input id="buyUrl" type="url" class="text-input" placeholder="상품 링크를 붙여넣으세요" />
+
+        <label class="field-label" for="buyImageInput">📸 상품 캡처 · 스크린샷 첨부 (AI 자동 인식)</label>
+        <input id="buyImageInput" type="file" accept="image/*" class="text-input" style="padding-top:9px;" />
+
+        <div style="margin-top:8px;">
+          <button type="button" id="btnParseProduct" class="btn-primary blue" style="width:100%;">✨ 링크·이미지 자동 불러오기</button>
+        </div>
+        <div id="parseStatusNote" style="font-size:11px;color:#64748B;margin-top:5px;"></div>
+      </div>
+
+      <div class="card">
+        <label class="field-label" for="buyItemName">품목명 (건전지는 AA/AAA 자동 표준화)</label>
+        <input id="buyItemName" type="text" class="text-input" placeholder="예: A4용지, AA 건전지, 보드마카" />
+
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="buySpec">규격 / 수량 구성</label>
+            <input id="buySpec" type="text" class="text-input" placeholder="예: 80g 2500매 / 24입" />
+          </div>
+          <div>
+            <label class="field-label" for="buyPrice">예상 단가 (원)</label>
+            <input id="buyPrice" type="number" min="0" step="100" class="text-input" value="0" />
+          </div>
+        </div>
+
+        <div id="buyStockAlert" class="stock-alert-card hidden">
+          <div class="stock-alert-title">⚠️ 현재 학원 내 보유 재고가 있습니다!</div>
+          <div id="buyStockAlertDetail" class="stock-alert-detail"></div>
+          <label class="check-row">
+            <input type="checkbox" id="buyOverrideChk" />
+            <span>✅ 위 보관장소의 기존 재고를 확인했으나 추가 구매가 필요합니다</span>
+          </label>
+        </div>
+
+        <div id="buyZeroStockNote" class="hidden" style="margin-top:8px;padding:8px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:12px;font-weight:700;color:#1E3A8A;"></div>
+
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="buyFloor">필요 층/위치</label>
+            <select id="buyFloor" class="select-input">
+              <option value="2층">2층</option>
+              <option value="3층(바자관)">3층(바자관)</option>
+              <option value="4층(바자관)">4층(바자관)</option>
+              <option value="5층(바자관)">5층(바자관)</option>
+              <option value="6층">6층</option>
+              <option value="7층" selected>7층</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="buyQty">필요 수량</label>
+            <input id="buyQty" type="number" min="1" step="1" class="text-input" value="1" />
+          </div>
+        </div>
+
+        <label class="field-label" for="buyUrgency">긴급도</label>
+        <select id="buyUrgency" class="select-input">
+          <option value="P0 (즉시·2시간 내)">P0 (즉시·2시간 내)</option>
+          <option value="P1 (당일·24시간 내)" selected>P1 (당일·24시간 내)</option>
+          <option value="P2 (3일 이내)">P2 (3일 이내)</option>
+          <option value="P3 (7일 이내)">P3 (7일 이내)</option>
+        </select>
+
+        <label class="field-label" for="buyReason">요청 사유 / 사용처</label>
+        <textarea id="buyReason" class="textarea-input" placeholder="예: 윈터스쿨 대량 출력 대비 추가 발주"></textarea>
+
+        <div style="margin-top:10px;">
+          <button type="button" id="btnBuySubmit" class="btn-primary" style="width:100%;">🛒 구매요청 등록</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 고장신고 (무로그인 QR + 2단계 타일 + 타임라인) -->
+    <section id="tab-fault" class="tab-panel hidden">
+      <div class="sub-switch">
+        <button type="button" id="btnFaultSubNew" class="sub-switch-btn active">🚨 신규 고장신고</button>
+        <button type="button" id="btnFaultSubList" class="sub-switch-btn">📋 진행 현황 · 완료 확인</button>
+      </div>
+
+      <div id="faultNewView">
+        <div id="qrBanner" class="card hidden" style="background:#EFF6FF;border-color:#93C5FD;padding:9px 11px;"></div>
+
+        <div class="card">
+          <label class="field-label">1단계 · 층 선택 (무로그인 원터치)</label>
+          <div id="faultFloorTiles" class="tile-grid-floor"></div>
+
+          <label class="field-label">2단계 · 공간 · 설비 선택</label>
+          <div id="faultSpaceTiles" class="tile-grid-space"></div>
+
+          <label class="field-label" for="faultDetailLoc">세부 위치 (선택 · 자동 입력됨)</label>
+          <input id="faultDetailLoc" type="text" class="text-input" placeholder="예: 7층 남자화장실 2번째 칸 / 4-3관 12번" />
+
+          <label class="field-label">긴급도</label>
+          <div id="faultUrgTiles" class="tile-grid-space"></div>
+
+          <label class="field-label" for="faultDesc">고장 증상 · 상세 내용</label>
+          <textarea id="faultDesc" class="textarea-input" placeholder="예: 비데 누수 발생 / 스탠드 점등 불가 / 제빙기 얼음 안 나옴"></textarea>
+
+          <label class="field-label" for="faultPhotoInput">📷 현장 사진 첨부 (최대 3장 · 자동 압축 전송)</label>
+          <input id="faultPhotoInput" type="file" accept="image/*" multiple class="text-input" style="padding-top:9px;" />
+          <div id="faultPhotoPreview" class="photo-preview-row"></div>
+
+          <label class="field-label" for="faultReporter">신고자 성함 (선택)</label>
+          <input id="faultReporter" type="text" class="text-input" placeholder="미입력 시 '현장신고'로 접수" />
+
+          <div style="margin-top:12px;">
+            <button type="button" id="btnFaultSubmit" class="btn-primary" style="width:100%;">🚨 고장 신고 등록</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="faultListView" class="hidden">
+        <div class="card" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
+            <input type="checkbox" id="chkOnlyMyTickets" style="width:18px;height:18px;" />
+            내가 접수한 건만 보기
+          </label>
+          <button type="button" id="btnRefreshTickets" class="btn-secondary" style="min-height:36px;padding:0 10px;font-size:12px;">🔄 새로고침</button>
+        </div>
+        <div id="ticketsContainer"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 재고조회 (인증 필수 읽기 전용) -->
+    <section id="tab-stock" class="tab-panel hidden">
+      <div class="card" style="padding:9px 10px;">
+        <div style="display:flex;gap:6px;">
+          <input id="stockSearchInput" type="search" class="text-input" placeholder="🔍 품목명 검색 (예: 건전지, A4, 보드마카)" />
+          <button type="button" id="btnRefreshStock" class="btn-secondary" style="flex-shrink:0;">🔄</button>
+        </div>
+        <div id="stockFloorChips" class="floor-chips" style="margin-top:7px;"></div>
+      </div>
+      <div id="stockListContainer"></div>
+    </section>
+  </main>
+
+  <!-- 마감실사 하단 고정 제출 바 -->
+  <div id="stickyAuditSubmitBar" class="sticky-submit-bar">
+    <div class="sticky-submit-inner">
+      <input id="auditorNameInput" type="text" class="auditor-mini-input" placeholder="실사자명" />
+      <button type="button" id="btnAuditSubmit" class="btn-primary">✅ 금일 마감실사 제출 및 두레이 전송</button>
+    </div>
+  </div>
+
+  <!-- 하단 고정 내비게이션 바 -->
+  <nav class="bottom-nav">
+    <button type="button" class="nav-btn active" data-tab="audit"><span class="nav-ico">📋</span><span>마감실사</span></button>
+    <button type="button" class="nav-btn" data-tab="purchase"><span class="nav-ico">🛒</span><span>구매요청</span></button>
+    <button type="button" class="nav-btn" data-tab="fault"><span class="nav-ico">🔧</span><span>고장신고</span></button>
+    <button type="button" class="nav-btn" data-tab="stock"><span class="nav-ico">📦</span><span>재고조회</span></button>
+  </nav>
+
+  <!-- PIN 인증 모달 -->
+  <div id="authModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin:0 0 6px;font-size:16px;">🔐 조교 · 직원 현장 인증</h3>
+      <p style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.</p>
+      <label class="field-label" for="authNameInput">이름 / 근무자명</label>
+      <input id="authNameInput" type="text" class="text-input" placeholder="예: 홍길동 조교" />
+      <label class="field-label" for="authPinInput">현장 PIN 번호 (4자리)</label>
+      <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="PIN 입력 (기본 2026)" />
+      <div id="authErrorMsg" style="font-size:12px;color:#DC2626;font-weight:700;margin-top:6px;"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button type="button" id="btnAuthCancel" class="btn-secondary" style="flex:1;">취소</button>
+        <button type="button" id="btnAuthConfirm" class="btn-primary" style="flex:1;">인증 완료</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 미확인 품목 제출 확인 모달 -->
+  <div id="unconfirmedModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin:0 0 6px;font-size:16px;">⚠️ 미확인 품목 안내</h3>
+      <p id="unconfirmedMsg" style="margin:0 0 12px;font-size:13px;color:#1E293B;font-weight:600;"></p>
+      <div style="display:flex;gap:8px;">
+        <button type="button" id="btnUnconfBack" class="btn-secondary" style="flex:1;">돌아가서 확인</button>
+        <button type="button" id="btnUnconfProceed" class="btn-primary" style="flex:1;">전일 수량 그대로 제출</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 사진 확대 모달 -->
+  <div id="photoModal" class="modal-backdrop hidden">
+    <div class="modal-img-card">
+      <img id="photoModalImg" src="" alt="현장 사진 확대" />
+      <button type="button" id="btnPhotoModalClose" class="btn-secondary" style="width:100%;">닫기</button>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
