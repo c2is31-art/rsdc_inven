@@ -13,8 +13,7 @@ jobs:
         run: |
           MOBILE_URL="${{ secrets.MOBILE_APP_URL }}"
           if [ -z "$MOBILE_URL" ]; then
-            echo "MOBILE_APP_URL secret is not configured yet. Skipping ping."
-            exit 0
+            MOBILE_URL="https://rsdc-inven-mobile.onrender.com"
           fi
           TARGET_URL="${MOBILE_URL%/}/api/health"
           echo "Pinging $TARGET_URL"
