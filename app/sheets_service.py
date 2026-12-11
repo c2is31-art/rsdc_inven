@@ -377,7 +377,7 @@ def _read_local_df(sheet_title: str, columns: List[str]) -> pd.DataFrame:
         return pd.DataFrame(columns=columns)
     try:
         raw = json.loads(lp.read_text(encoding="utf-8"))
-        df = pd.DataFrame(raw) if isinstance(raw, list) and raw else pd.DataFrame(columns=columns)
+        df = pd.DataFrame(raw, dtype=object) if isinstance(raw, list) and raw else pd.DataFrame(columns=columns, dtype=object)
         for c in columns:
             if c not in df.columns:
                 df[c] = ""
@@ -412,7 +412,7 @@ def read_ws_df(title: str, columns: List[str]) -> pd.DataFrame:
             ws = _call_retry(lambda: sh.worksheet(title))
             vals = _call_retry(lambda: ws.get_all_values())
             if vals and len(vals) >= 2:
-                df = pd.DataFrame(vals[1:], columns=[str(h).strip() for h in vals[0]])
+                df = pd.DataFrame(vals[1:], columns=[str(h).strip() for h in vals[0]], dtype=object)
                 for c in columns:
                     if c not in df.columns:
                         df[c] = ""
@@ -609,8 +609,8 @@ def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: 
 
 def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame(columns=MASTER_COLUMNS)
-    out = df.copy()
+        return pd.DataFrame(columns=MASTER_COLUMNS, dtype=object)
+    out = df.copy().astype(object)
     for col in MASTER_COLUMNS:
         if col not in out.columns:
             out[col] = ""
