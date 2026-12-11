@@ -1043,37 +1043,94 @@
   // ---------------------------------------------------------------------------
   // PWA Registration & Install Banner
   // ---------------------------------------------------------------------------
+  function openPwaGuideModal() {
+    const ua = navigator.userAgent || "";
+    const isInApp = /KAKAOTALK|NAVER|Instagram|Line|FBAN|FBAV/i.test(ua);
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    const isAndroid = /Android/i.test(ua);
+
+    const bodyEl = $("pwaGuideBody");
+    const actionsEl = $("pwaGuideActions");
+    let extraBtn = "";
+
+    if (isInApp) {
+      bodyEl.innerHTML = isAndroid
+        ? `<p style="margin:0 0 8px;color:#DC2626;font-weight:800;">⚠️ 카카오톡/네이버 등 인앱 브라우저에서는 앱 설치가 차단됩니다.</p>
+           <p style="margin:0;">1) 아래 <b>[Chrome으로 열기]</b>를 누르거나, 우측 상단/하단 <b>[⋮] → [다른 브라우저로 열기]</b>를 선택하세요.<br/>2) Chrome에서 상단 <b>[설치]</b> 또는 우측 상단 <b>[⋮] → [홈 화면에 추가 / 앱 설치]</b>를 누르세요.</p>`
+        : `<p style="margin:0 0 8px;color:#DC2626;font-weight:800;">⚠️ 카카오톡 등 인앱 브라우저에서는 홈 화면 추가가 제한됩니다.</p>
+           <p style="margin:0;">1) 우측 하단/상단 <b>공유(□↑) 또는 [⋮] → [Safari로 열기]</b>를 먼저 누르세요.<br/>2) Safari 하단 가운데 <b>공유(□↑) → [홈 화면에 추가] → [추가]</b>를 누르세요.</p>`;
+      if (isAndroid) {
+        const cleanHref = window.location.href.replace(/^https?:\/\//i, "");
+        const intentUrl = `intent://${cleanHref}#Intent;scheme=https;package=com.android.chrome;end`;
+        extraBtn = `<a href="${esc(intentUrl)}" class="btn-primary blue" style="flex:1;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">Chrome으로 열기</a>`;
+      }
+    } else if (isIOS) {
+      bodyEl.innerHTML = `<p style="margin:0;"><b>아이폰 (Safari) 설치 순서:</b><br/>
+        1. 화면 하단 가운데 <b>공유 아이콘 [□↑]</b>을 누르세요.<br/>
+        2. 메뉴를 아래로 내려 <b>[홈 화면에 추가]</b>를 선택하세요.<br/>
+        3. 우측 상단 <b>[추가]</b>를 누르면 바탕화면에 앱 아이콘이 생성됩니다.</p>`;
+    } else if (isAndroid) {
+      bodyEl.innerHTML = `<p style="margin:0;"><b>안드로이드 (Chrome / 삼성인터넷) 설치 순서:</b><br/>
+        1. 브라우저 우측 상단 <b>[⋮] 메뉴</b> (또는 하단 <b>[≡]</b>)를 누르세요.<br/>
+        2. <b>[홈 화면에 추가]</b> 또는 <b>[앱 설치]</b>를 선택하세요.<br/>
+        3. <b>[설치]</b>를 누르면 주소창 없는 전용 앱으로 실행됩니다.</p>`;
+    } else {
+      bodyEl.innerHTML = `<p style="margin:0;"><b>PC (Chrome / Edge) 설치:</b><br/>
+        주소창 오른쪽 끝의 <b>[앱 설치(모니터+화살표)]</b> 아이콘을 클릭하거나, 우측 상단 <b>[⋮] → [저장 및 공유] → [앱 설치]</b>를 선택하세요.</p>`;
+    }
+
+    actionsEl.innerHTML = `${extraBtn}<button type="button" id="btnPwaGuideClose" class="btn-secondary" style="flex:1;">닫기</button>`;
+    $("btnPwaGuideClose").addEventListener("click", () => $("pwaGuideModal").classList.add("hidden"));
+    $("pwaGuideModal").classList.remove("hidden");
+  }
+
+  async function triggerPwaInstall() {
+    if (state.deferredInstallPrompt) {
+      state.deferredInstallPrompt.prompt();
+      const choice = await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      if (choice && choice.outcome === "accepted") {
+        $("pwaBanner").classList.add("hidden");
+        $("btnHeaderInstall").classList.add("hidden");
+        showToast("✅ 앱 설치가 완료되었습니다.");
+      }
+      return;
+    }
+    openPwaGuideModal();
+  }
+
   function setupPWA() {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => null);
     }
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
+    if (!isStandalone) {
+      $("btnHeaderInstall").classList.remove("hidden");
+      if (/KAKAOTALK|NAVER|Instagram|Line|FBAN|FBAV/i.test(navigator.userAgent || "")) {
+        $("pwaBanner").querySelector("span").innerHTML = "⚠️ 카톡/인앱 브라우저에서는 <b>Chrome/Safari로 열기</b> 후 설치하세요.";
+        $("pwaBanner").classList.remove("hidden");
+      } else if (!localStorage.getItem(PWA_DISMISS_KEY)) {
+        $("pwaBanner").classList.remove("hidden");
+      }
+    }
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       state.deferredInstallPrompt = e;
+      $("btnHeaderInstall").classList.remove("hidden");
       if (!localStorage.getItem(PWA_DISMISS_KEY)) {
         $("pwaBanner").classList.remove("hidden");
       }
     });
-    if (!localStorage.getItem(PWA_DISMISS_KEY)) {
-      const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
-      if (!isStandalone) {
-        $("pwaBanner").classList.remove("hidden");
-      }
-    }
+    window.addEventListener("appinstalled", () => {
+      $("pwaBanner").classList.add("hidden");
+      $("btnHeaderInstall").classList.add("hidden");
+    });
     $("btnPwaDismiss").addEventListener("click", () => {
       localStorage.setItem(PWA_DISMISS_KEY, "1");
       $("pwaBanner").classList.add("hidden");
     });
-    $("btnPwaInstall").addEventListener("click", async () => {
-      if (state.deferredInstallPrompt) {
-        state.deferredInstallPrompt.prompt();
-        await state.deferredInstallPrompt.userChoice;
-        state.deferredInstallPrompt = null;
-        $("pwaBanner").classList.add("hidden");
-      } else {
-        showToast("브라우저 메뉴 [홈 화면에 추가]를 선택해 주세요.", 4000);
-      }
-    });
+    $("btnPwaInstall").addEventListener("click", triggerPwaInstall);
+    $("btnHeaderInstall").addEventListener("click", triggerPwaInstall);
   }
 
   // ---------------------------------------------------------------------------
