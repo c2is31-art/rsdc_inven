@@ -4,6 +4,7 @@
 
   const AUTH_STORAGE_KEY = "rsdc_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
+  const GENERIC_NAMES = new Set(["마감조교", "현장조교", "현장신고", "현장담당", "조교", "직원", "qr현장신고", "관리자"]);
   const REASON_TAGS = ["행사 대량 사용", "타 층 이동", "파손/폐기"];
   const FLOOR_TILES = ["2F", "3F", "4F", "5F", "6F", "7F", "별관"];
   const SPACE_TILES = ["남자화장실", "여자화장실", "바자관", "강의실", "로비·복도", "제빙기·복합기·비데"];
@@ -20,7 +21,8 @@
     today: "",
     authenticated: false,
     authToken: "",
-    userName: "마감조교",
+    userName: "",
+    authModalNameOnly: false,
     auditItems: [],
     submittedFloors: {},
     activeAuditFloor: "2F",
@@ -40,6 +42,11 @@
   // ---------------------------------------------------------------------------
   // Utilities
   // ---------------------------------------------------------------------------
+  function isValidRealName(name) {
+    const clean = String(name || "").trim();
+    return clean.length >= 2 && !GENERIC_NAMES.has(clean.toLowerCase());
+  }
+
   function $(id) {
     return document.getElementById(id);
   }
@@ -195,14 +202,19 @@
 
   function updateAuthHeaderUI() {
     const pill = $("btnAuthStatus");
+    const real = isValidRealName(state.userName) ? state.userName.trim() : "";
     if (state.authenticated) {
-      pill.textContent = `✓ ${state.userName}`;
+      pill.textContent = real ? `✓ ${real} (변경)` : "실명 등록";
       pill.classList.add("ok");
     } else {
       pill.textContent = "조교 인증";
       pill.classList.remove("ok");
     }
-    $("auditorNameInput").value = state.userName || "마감조교";
+    if (real) {
+      if (!isValidRealName($("auditorNameInput").value)) $("auditorNameInput").value = real;
+      if ($("buyRequesterInput") && !isValidRealName($("buyRequesterInput").value)) $("buyRequesterInput").value = real;
+      if ($("faultReporter") && !isValidRealName($("faultReporter").value)) $("faultReporter").value = real;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -471,6 +483,13 @@
   }
 
   async function executeAuditSubmit(confirmAllUnconfirmed = false) {
+    const auditor = $("auditorNameInput").value.trim() || state.userName;
+    if (!isValidRealName(auditor)) {
+      showToast("⚠️ 실사자 실명(2자 이상)을 입력해 주세요.", 3500);
+      $("auditorNameInput").focus();
+      return;
+    }
+
     const floorItems = state.auditItems.filter((it) => it.floor === state.activeAuditFloor);
     const unconfirmed = floorItems.filter((it) => !state.draftValues[it.key]?.confirmed);
 
@@ -504,7 +523,7 @@
     btn.disabled = true;
     btn.textContent = "제출 중...";
     try {
-      const auditor = $("auditorNameInput").value.trim() || state.userName || "마감조교";
+      const auditor = $("auditorNameInput").value.trim() || state.userName;
       const res = await apiFetch("/api/audit/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -621,6 +640,12 @@
       showToast("⚠️ 기존 보유 재고 확인 체크 후 요청해 주세요.");
       return;
     }
+    const requester = ($("buyRequesterInput")?.value || state.userName || "").trim();
+    if (!isValidRealName(requester)) {
+      showToast("⚠️ 요청자 실명(2자 이상)을 입력해 주세요.", 3500);
+      if ($("buyRequesterInput")) $("buyRequesterInput").focus();
+      return;
+    }
     const btn = $("btnBuySubmit");
     btn.disabled = true;
     btn.textContent = "등록 중...";
@@ -629,7 +654,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          requester: state.userName || "현장담당",
+          requester,
           floor: $("buyFloor").value,
           item_name: itemName,
           spec: $("buySpec").value.trim(),
@@ -772,6 +797,13 @@
     const desc = $("faultDesc").value.trim();
     if (!desc) {
       showToast("고장 증상 내용을 입력해 주세요.");
+      $("faultDesc").focus();
+      return;
+    }
+    const reporter = ($("faultReporter").value || (state.authenticated ? state.userName : "")).trim();
+    if (!isValidRealName(reporter)) {
+      showToast("⚠️ 신고자 실명(2자 이상)을 입력해 주세요.", 3500);
+      $("faultReporter").focus();
       return;
     }
     const btn = $("btnFaultSubmit");
@@ -784,7 +816,7 @@
       fd.append("detail_loc", $("faultDetailLoc").value.trim());
       fd.append("urgency", state.selectedUrgency);
       fd.append("description", desc);
-      fd.append("reporter", $("faultReporter").value.trim() || (state.authenticated ? state.userName : "현장신고"));
+      fd.append("reporter", reporter);
       for (const p of state.faultPhotos.slice(0, 3)) {
         fd.append("photos", p.blob, p.name);
       }
@@ -962,16 +994,43 @@
   // ---------------------------------------------------------------------------
   // Auth Modal & URL Query Handling
   // ---------------------------------------------------------------------------
-  function openAuthModal() {
+  function openAuthModal(nameOnly = false) {
+    state.authModalNameOnly = Boolean(nameOnly && state.authenticated);
     $("authErrorMsg").textContent = "";
-    $("authNameInput").value = state.userName !== "마감조교" ? state.userName : "";
+    $("authNameInput").value = isValidRealName(state.userName) ? state.userName : "";
     $("authPinInput").value = "";
+    if (state.authModalNameOnly) {
+      $("authModalTitle").textContent = "✍️ 근무자 실명 등록 · 변경";
+      $("authModalDesc").innerHTML = "전용 토큰 인증이 확인되었습니다. 마감실사 · 구매요청 · 고장신고에 기록될 <b>본인 실명</b>을 입력해 주세요. (30일 유지)";
+      $("authPinWrap").classList.add("hidden");
+    } else {
+      $("authModalTitle").textContent = "🔐 조교 · 직원 현장 인증";
+      $("authModalDesc").innerHTML = "마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.";
+      $("authPinWrap").classList.remove("hidden");
+    }
     $("authModal").classList.remove("hidden");
+    $("authNameInput").focus();
   }
 
   async function submitAuthModal() {
+    const uName = $("authNameInput").value.trim();
+    if (!isValidRealName(uName)) {
+      $("authErrorMsg").textContent = "실명(2자 이상, '마감조교' 등 일반명칭 불가)을 입력해 주세요.";
+      $("authNameInput").focus();
+      return;
+    }
+
+    if (state.authModalNameOnly && state.authenticated && state.authToken) {
+      state.userName = uName;
+      state.authModalNameOnly = false;
+      saveStoredAuth(state.authToken, uName, 30);
+      $("authModal").classList.add("hidden");
+      updateAuthHeaderUI();
+      showToast(`✅ ${uName}님 실명 저장 완료`);
+      return;
+    }
+
     const pin = $("authPinInput").value.trim();
-    const uName = $("authNameInput").value.trim() || "마감조교";
     if (!pin) {
       $("authErrorMsg").textContent = "PIN 번호를 입력해 주세요.";
       return;
@@ -1142,9 +1201,12 @@
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
-    $("btnAuthStatus").addEventListener("click", openAuthModal);
+    $("btnAuthStatus").addEventListener("click", () => openAuthModal(state.authenticated));
     $("btnAuthCancel").addEventListener("click", () => $("authModal").classList.add("hidden"));
     $("btnAuthConfirm").addEventListener("click", submitAuthModal);
+    $("authNameInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && state.authModalNameOnly) submitAuthModal();
+    });
     $("authPinInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") submitAuthModal();
     });
@@ -1187,17 +1249,17 @@
     const stored = loadStoredAuth();
     if (stored && stored.token) {
       state.authToken = stored.token;
-      state.userName = stored.userName || "마감조교";
+      state.userName = isValidRealName(stored.userName) ? stored.userName : "";
     }
     if (urlToken) {
       try {
         const ver = await apiFetch("/api/auth/verify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: urlToken, user_name: "현장조교" }),
+          body: JSON.stringify({ token: urlToken, user_name: state.userName || "" }),
         });
         state.authToken = ver.auth_token;
-        state.userName = ver.user_name || "현장조교";
+        state.userName = isValidRealName(ver.user_name) ? ver.user_name : (isValidRealName(state.userName) ? state.userName : "");
         saveStoredAuth(ver.auth_token, state.userName, 30);
       } catch {
         // invalid URL token ignored
@@ -1213,6 +1275,9 @@
       } else {
         switchTab("fault");
       }
+    }
+    if (state.authenticated && !isValidRealName(state.userName)) {
+      openAuthModal(true);
     }
   }
 

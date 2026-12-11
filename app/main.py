@@ -108,6 +108,21 @@ class PurchaseSubmitRequest(BaseModel):
     override_confirmed: bool = False
 
 
+GENERIC_PLACEHOLDER_NAMES = {
+    "마감조교", "현장조교", "현장신고", "현장담당", "조교", "직원", "qr현장신고", "관리자"
+}
+
+
+def _require_real_name(raw_name: str, field_label: str = "성함") -> str:
+    cleaned = (raw_name or "").strip()
+    if len(cleaned) < 2 or cleaned.lower() in GENERIC_PLACEHOLDER_NAMES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_label}을 실명(2자 이상)으로 정확히 입력해 주세요.",
+        )
+    return cleaned
+
+
 def _verify_auth_credentials(pin: str = "", token: str = "", header_token: str = "") -> bool:
     exp_pin, exp_tok = get_expected_auth_cfg()
     if pin and pin.strip() == exp_pin:
@@ -170,10 +185,13 @@ def serve_ops_hub_photo(filename: str):
 def verify_auth(req: AuthVerifyRequest):
     exp_pin, exp_tok = get_expected_auth_cfg()
     if _verify_auth_credentials(pin=req.pin, token=req.token):
+        uname = (req.user_name or "").strip()
+        needs_name = len(uname) < 2 or uname.lower() in GENERIC_PLACEHOLDER_NAMES
         return {
             "ok": True,
             "auth_token": exp_tok,
-            "user_name": (req.user_name or "").strip() or "마감조교",
+            "user_name": "" if needs_name else uname,
+            "needs_name": needs_name,
             "ttl_days": 30,
         }
     raise HTTPException(status_code=401, detail="PIN 번호 또는 현장 토큰이 일치하지 않습니다.")
@@ -193,8 +211,9 @@ def submit_audit(req: AuditSubmitRequest, request: Request):
     hdr_tok = request.headers.get("X-RSDC-Auth", "")
     if not _verify_auth_credentials(header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="마감실사는 조교 인증이 필요합니다.")
+    auditor_name = _require_real_name(req.auditor_name, "실사자 실명")
     res = submit_daily_audit_payload(
-        auditor_name=req.auditor_name,
+        auditor_name=auditor_name,
         target_floors=req.target_floors,
         entries=[e.model_dump() for e in req.entries],
     )
@@ -259,6 +278,7 @@ def submit_purchase(req: PurchaseSubmitRequest, request: Request):
     final_item = normalize_battery_name(req.item_name)
     if not final_item:
         raise HTTPException(status_code=400, detail="품목명을 입력해 주세요.")
+    requester = _require_real_name(req.requester, "요청자 실명")
 
     master_df = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS))
     matches = search_master_stock_matches(final_item, master_df)
@@ -291,7 +311,7 @@ def submit_purchase(req: PurchaseSubmitRequest, request: Request):
         if x
     ).strip()
 
-    requester = req.requester.strip() or "현장담당"
+    requester = _require_real_name(req.requester, "요청자 실명")
     req_row = {
         "요청ID": rid,
         "요청일시": now_dt.strftime("%Y-%m-%d %H:%M"),
@@ -378,6 +398,7 @@ async def submit_ticket(
 ):
     if not description.strip():
         raise HTTPException(status_code=400, detail="고장 내용을 입력해 주세요.")
+    rep_name = _require_real_name(reporter, "신고자 실명")
 
     inferred_group = zone_group.strip()
     if not inferred_group:
@@ -416,7 +437,6 @@ async def submit_ticket(
     tid = f"TKT_{now_dt.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}"
     due_h = 2 if "P0" in urgency else (24 if "P1" in urgency else (72 if "P2" in urgency else 168))
     loc_label = detail_loc.strip() or f"{floor} {space}".strip()
-    rep_name = reporter.strip() or "현장신고"
 
     t_row = {
         "티켓ID": tid,

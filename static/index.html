@@ -121,6 +121,9 @@
         <label class="field-label" for="buyReason">요청 사유 / 사용처</label>
         <textarea id="buyReason" class="textarea-input" placeholder="예: 윈터스쿨 대량 출력 대비 추가 발주"></textarea>
 
+        <label class="field-label" for="buyRequesterInput">요청자 실명 (필수)</label>
+        <input id="buyRequesterInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+
         <div style="margin-top:10px;">
           <button type="button" id="btnBuySubmit" class="btn-primary" style="width:100%;">🛒 구매요청 등록</button>
         </div>
@@ -157,8 +160,8 @@
           <input id="faultPhotoInput" type="file" accept="image/*" multiple class="text-input" style="padding-top:9px;" />
           <div id="faultPhotoPreview" class="photo-preview-row"></div>
 
-          <label class="field-label" for="faultReporter">신고자 성함 (선택)</label>
-          <input id="faultReporter" type="text" class="text-input" placeholder="미입력 시 '현장신고'로 접수" />
+          <label class="field-label" for="faultReporter">신고자 실명 (필수)</label>
+          <input id="faultReporter" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
 
           <div style="margin-top:12px;">
             <button type="button" id="btnFaultSubmit" class="btn-primary" style="width:100%;">🚨 고장 신고 등록</button>
@@ -194,7 +197,7 @@
   <!-- 마감실사 하단 고정 제출 바 -->
   <div id="stickyAuditSubmitBar" class="sticky-submit-bar">
     <div class="sticky-submit-inner">
-      <input id="auditorNameInput" type="text" class="auditor-mini-input" placeholder="실사자명" />
+      <input id="auditorNameInput" type="text" class="auditor-mini-input" placeholder="실사자 실명" />
       <button type="button" id="btnAuditSubmit" class="btn-primary">✅ 금일 마감실사 제출 및 두레이 전송</button>
     </div>
   </div>
@@ -207,15 +210,17 @@
     <button type="button" class="nav-btn" data-tab="stock"><span class="nav-ico">📦</span><span>재고조회</span></button>
   </nav>
 
-  <!-- PIN 인증 모달 -->
+  <!-- PIN 인증 · 실명 등록 모달 -->
   <div id="authModal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h3 style="margin:0 0 6px;font-size:16px;">🔐 조교 · 직원 현장 인증</h3>
-      <p style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.</p>
-      <label class="field-label" for="authNameInput">이름 / 근무자명</label>
-      <input id="authNameInput" type="text" class="text-input" placeholder="예: 홍길동 조교" />
-      <label class="field-label" for="authPinInput">현장 PIN 번호 (4자리)</label>
-      <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="PIN 입력 (기본 2026)" />
+      <h3 id="authModalTitle" style="margin:0 0 6px;font-size:16px;">🔐 조교 · 직원 현장 인증</h3>
+      <p id="authModalDesc" style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.</p>
+      <label class="field-label" for="authNameInput">본인 실명 (필수)</label>
+      <input id="authNameInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+      <div id="authPinWrap">
+        <label class="field-label" for="authPinInput">현장 PIN 번호 (4자리)</label>
+        <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="PIN 입력 (기본 2026)" />
+      </div>
       <div id="authErrorMsg" style="font-size:12px;color:#DC2626;font-weight:700;margin-top:6px;"></div>
       <div style="display:flex;gap:8px;margin-top:12px;">
         <button type="button" id="btnAuthCancel" class="btn-secondary" style="flex:1;">취소</button>
