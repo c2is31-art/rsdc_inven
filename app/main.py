@@ -42,6 +42,7 @@ from app.sheets_service import (
     format_tickets_list,
     get_expected_auth_cfg,
     get_kst_now,
+    get_my_parking_status,
     get_my_submission_history,
     kst_now,
     normalize_battery_name,
@@ -51,16 +52,17 @@ from app.sheets_service import (
     search_master_stock_matches,
     send_dooray_message,
     submit_daily_audit_payload,
+    submit_parking_change_request,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.4.0"
-APP_UPDATED_AT = "2026-12-11 22:00 KST"
+APP_VERSION = "v4.5.0"
+APP_UPDATED_AT = "2026-12-11 23:20 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.4.0")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -114,6 +116,15 @@ class PurchaseSubmitRequest(BaseModel):
     reason: str = ""
     product_url: str = ""
     override_confirmed: bool = False
+
+
+class ParkingChangeRequest(BaseModel):
+    requester_name: str
+    category: str = "강사"
+    change_type: str = "차량 교체"
+    old_plate: str = ""
+    new_plate: str
+    reason: str = ""
 
 
 GENERIC_PLACEHOLDER_NAMES = {
@@ -415,6 +426,38 @@ def submit_purchase(req: PurchaseSubmitRequest, request: Request):
 def list_tickets(limit: int = Query(default=50, ge=1, le=200)):
     df = read_ws_df(SHEET_TICKETS, TICKET_COLUMNS)
     return {"tickets": format_tickets_list(df, limit=limit)}
+
+
+@app.get("/api/parking/my-status")
+def get_parking_my_status(
+    request: Request,
+    name: str = Query(default=""),
+    token: str = Query(default=""),
+):
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="직원 인증이 필요합니다.")
+    real_nm = _require_real_name(name, "조회할 차주 실명")
+    return get_my_parking_status(real_nm)
+
+
+@app.post("/api/parking/request")
+def post_parking_request(req: ParkingChangeRequest, request: Request):
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="직원 인증이 필요합니다.")
+    real_nm = _require_real_name(req.requester_name, "요청자 실명")
+    ok_r, rid, msg_r = submit_parking_change_request(
+        requester_name=real_nm,
+        category=req.category,
+        change_type=req.change_type,
+        old_plate=req.old_plate,
+        new_plate=req.new_plate,
+        reason=req.reason,
+    )
+    if not ok_r:
+        raise HTTPException(status_code=400, detail=msg_r)
+    return {"ok": True, "request_id": rid, "message": f"차량 변경 요청 등록 완료 ({rid})"}
 
 
 @app.post("/api/tickets/submit")

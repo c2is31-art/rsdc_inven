@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.4.0 · 2026-12-11 22:00 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.5.0 · 2026-12-11 23:20 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -48,6 +48,7 @@
         <div class="progress-head">
           <span id="auditProgressText">전체 진행률: 0 / 0 품목 확인 완료</span>
           <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="btnParkingReq" class="btn-history-mini hidden">🚗 차량변경</button>
             <button type="button" id="btnMyHistory" class="btn-history-mini hidden">📜 내 이력</button>
             <span id="auditDraftBadge" style="font-size:11px;color:#64748B;">자동 임시저장</span>
           </div>
@@ -152,6 +153,10 @@
 
       <div id="faultNewView">
         <div id="qrBanner" class="card hidden" style="background:#EFF6FF;border-color:#93C5FD;padding:9px 11px;"></div>
+        <details id="faultSelfGuideBox" class="self-guide-box">
+          <summary id="faultSelfGuideSummary" class="self-guide-summary">🔧 신고 전 10초 자가점검 가이드 (터치하여 열기)</summary>
+          <ul id="faultSelfGuideList" class="self-guide-list"></ul>
+        </details>
 
         <div class="card">
           <label class="field-label">1단계 · 층 선택 (무로그인 원터치)</label>
@@ -286,6 +291,43 @@
         <button type="button" id="btnMyHistoryClose" class="btn-secondary" style="min-height:30px;padding:0 8px;font-size:11px;">닫기</button>
       </div>
       <div id="myHistoryBody" style="font-size:12px;color:#1E293B;">불러오는 중...</div>
+    </div>
+  </div>
+
+  <!-- 정기주차 차량 변경·대차 간편 요청 모달 -->
+  <div id="parkingReqModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-height:85vh;overflow-y:auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="margin:0;font-size:15px;">🚗 정기주차 차량 변경 · 대차 요청</h3>
+        <button type="button" id="btnParkingClose" class="btn-secondary" style="min-height:30px;padding:0 8px;font-size:11px;">닫기</button>
+      </div>
+      <div id="parkingCurrentBox" class="parking-status-box">등록 차량 조회 중...</div>
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="parkingCategorySel">구분</label>
+          <select id="parkingCategorySel" class="select-input">
+            <option value="강사" selected>강사</option>
+            <option value="직원">직원</option>
+            <option value="기타">기타</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="parkingTypeSel">변경 유형</label>
+          <select id="parkingTypeSel" class="select-input">
+            <option value="차량 교체" selected>차량 교체</option>
+            <option value="임시 대차">임시 대차</option>
+            <option value="신규 등록 신청">신규 등록 신청</option>
+          </select>
+        </div>
+      </div>
+      <label class="field-label" for="parkingNewPlate">신규 · 대차 차량번호 (공백 없이 입력)</label>
+      <input id="parkingNewPlate" type="text" class="text-input" placeholder="예: 123가4567" />
+      <label class="field-label" for="parkingReason">사유 / 기간 메모 (선택)</label>
+      <input id="parkingReason" type="text" class="text-input" placeholder="예: 정비소 입고 대차 (12/12~12/14)" />
+      <div id="parkingReqMsg" style="font-size:12px;font-weight:700;margin-top:6px;"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <button type="button" id="btnParkingSubmit" class="btn-primary" style="flex:1;">📨 변경 요청 접수 (Ops Hub 전송)</button>
+      </div>
     </div>
   </div>
 

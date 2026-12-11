@@ -57,6 +57,37 @@ SHEET_FACILITY_LEGACY = "facility"
 SHEET_CONFIG = "config"
 SHEET_BIDET_MASTER = "렌탈_비데마스터"
 SHEET_BIDET_HISTORY = "렌탈_비데점검수리이력"
+SHEET_PARKING_MASTER = "정기주차_차량마스터"
+SHEET_PARKING_REQUESTS = "정기주차_변경요청"
+
+PARKING_MASTER_COLUMNS: List[str] = [
+    "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
+]
+PARKING_REQUEST_COLUMNS: List[str] = [
+    "요청ID", "요청일시", "구분", "요청자명", "변경유형",
+    "기존차량번호", "신규차량번호", "사유_비고", "처리상태", "처리일시", "처리비고",
+]
+
+ZONE_SELF_GUIDE_MAP: Dict[str, List[str]] = {
+    "강의실": [
+        "1) 빔프로젝터·전자교탁 화면 안 나올 때: 교탁 측면 멀티탭 전원 & HDMI 케이블 재연결 확인",
+        "2) 무선 마이크 미작동 시: 수신기 전원 ON + AA 건전지 잔량 확인 (여분: 7층 교무기획파트 사무실)",
+        "3) 냉난방기/전열교환기 이상 시: 벽면 리모컨 전원 리셋(3초 정지 후 재가동)",
+    ],
+    "화장실": [
+        "1) 비데 작동 불량 시: 변기 우측 전원 플러그 및 누전차단 리셋 버튼 확인",
+        "2) 소변기·세면대 센서 반응 없을 때: 10초 간격 재시도 후 이상 지속 시 바로 접수",
+        "3) 핸드타월·휴지·요석제거제 부족은 구매요청 또는 아래 비고에 기입해 주세요",
+    ],
+    "바자관": [
+        "1) 개인 스탠드 점등 불가 시: 책상 하단 개별 콘센트 스위치 ON 여부 확인",
+        "2) 백색소음기·공기청정기 이상 시: 전원 재부팅 후 지속되면 좌석번호/호실 함께 신고",
+    ],
+    "주요설비": [
+        "1) 고속복합기 용지걸림(Jam): 화면 안내 도어 번호 개방 후 용지 제거 (해결 안 될 시 즉시 신고)",
+        "2) 5층 제빙기·4층 온수기: 급수 밸브 잠금 여부 확인 및 누수 시 즉시 P0(긴급) 접수",
+    ],
+}
 
 FLOOR_COLUMNS: List[str] = ["2F", "6F", "7F", "바자관"]
 FLOOR_LABEL_TO_COL: Dict[str, str] = {
@@ -918,6 +949,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
         "floors": FLOOR_COLUMNS,
         "urgency_options": URGENCY_OPTIONS,
         "qr_zones": QR_ZONE_CATALOG,
+        "self_guides": ZONE_SELF_GUIDE_MAP,
         "audit_items": audit_items,
         "submitted_floors": submitted_floors,
         "stock_items": stock_items,
@@ -1226,3 +1258,92 @@ def get_my_submission_history(user_name: str, limit: int = 20) -> Dict[str, Any]
         "audits": audits_out,
         "purchases": purchases_out,
     }
+
+
+def _norm_plate(raw_plate: Any) -> str:
+    return re.sub(r"\s+", "", str(raw_plate or "").strip())
+
+
+def get_my_parking_status(user_name: str) -> Dict[str, Any]:
+    clean_u = re.sub(r"\s+", "", (user_name or "").strip()).lower()
+    if len(clean_u) < 2:
+        return {"ok": False, "registered": [], "requests": []}
+
+    pk_df = read_ws_df(SHEET_PARKING_MASTER, PARKING_MASTER_COLUMNS)
+    req_df = read_ws_df(SHEET_PARKING_REQUESTS, PARKING_REQUEST_COLUMNS)
+
+    reg_list: List[Dict[str, Any]] = []
+    if not pk_df.empty:
+        m = pk_df[pk_df["차주명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
+        for _, r in m.iterrows():
+            reg_list.append({
+                "슬롯번호": str(r.get("슬롯번호", "")),
+                "구분": str(r.get("구분", "")),
+                "차주명": str(r.get("차주명", "")),
+                "차량번호": str(r.get("차량번호", "")),
+                "등록일_최근변경일": str(r.get("등록일_최근변경일", "")),
+                "비고": str(r.get("비고", "")),
+            })
+
+    req_list: List[Dict[str, Any]] = []
+    if not req_df.empty:
+        rm = req_df[req_df["요청자명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
+        if not rm.empty:
+            rm = rm.sort_values("요청일시", ascending=False)
+            for _, rr in rm.head(10).iterrows():
+                req_list.append({k: str(rr.get(k, "")) for k in PARKING_REQUEST_COLUMNS})
+
+    return {"ok": True, "registered": reg_list, "requests": req_list}
+
+
+def submit_parking_change_request(
+    requester_name: str,
+    category: str = "강사",
+    change_type: str = "차량 교체",
+    old_plate: str = "",
+    new_plate: str = "",
+    reason: str = "",
+) -> Tuple[bool, str, str]:
+    clean_name = (requester_name or "").strip()
+    plate_new = _norm_plate(new_plate)
+    plate_old = _norm_plate(old_plate)
+    if len(clean_name) < 2:
+        return False, "", "요청자 실명을 2자 이상 입력하세요."
+    if not plate_new:
+        return False, "", "변경·등록할 차량번호를 입력하세요."
+
+    # 기존 마스터에서 기존 차량번호 자동 조회 보조
+    if not plate_old:
+        pk_df = read_ws_df(SHEET_PARKING_MASTER, PARKING_MASTER_COLUMNS)
+        if not pk_df.empty:
+            clean_u = re.sub(r"\s+", "", clean_name).lower()
+            hit = pk_df[pk_df["차주명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
+            if not hit.empty:
+                plate_old = _norm_plate(hit.iloc[0].get("차량번호", ""))
+
+    now_s = get_kst_now()
+    rid = f"PKR_{kst_now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}"
+    row = {
+        "요청ID": rid,
+        "요청일시": now_s,
+        "구분": category if category in ("강사", "직원", "기타") else "강사",
+        "요청자명": clean_name,
+        "변경유형": change_type.strip() or "차량 교체",
+        "기존차량번호": plate_old,
+        "신규차량번호": plate_new,
+        "사유_비고": reason.strip(),
+        "처리상태": "접수대기",
+        "처리일시": "",
+        "처리비고": "",
+    }
+    ok_w, msg_w = append_ws_row(SHEET_PARKING_REQUESTS, row, PARKING_REQUEST_COLUMNS)
+    msg_txt = (
+        f"[🚗 러셀대치 퀵체크 차량변경 요청]\n"
+        f"- 요청자: {clean_name} ({row['구분']})\n"
+        f"- 변경유형: {row['변경유형']}\n"
+        f"- 차량번호: {plate_old or '(기존 미등록)'} → {plate_new}\n"
+        f"- 사유: {reason.strip() or '-'}\n"
+        f"→ Ops Hub [02_assets · 정기주차] 탭에서 승인 시 소장님 카톡 문구가 자동 생성됩니다."
+    )
+    send_dooray_message("🚗 정기주차 차량변경 요청 (퀵체크)", msg_txt, color="#0F766E")
+    return ok_w, rid, msg_w

@@ -35,6 +35,8 @@
     stockItems: [],
     activeStockFloor: "전체",
     tickets: [],
+    qrZones: {},
+    selfGuides: {},
     selectedFloorTile: "7F",
     selectedSpaceTile: "남자화장실",
     selectedUrgency: "P1 (당일·24시간 내)",
@@ -373,6 +375,7 @@
     state.stockItems = data.stock_items || [];
     state.tickets = data.tickets || [];
     state.qrZones = data.qr_zones || {};
+    state.selfGuides = data.self_guides || {};
     state.staffNames = state.authenticated ? (data.staff_names || []) : [];
     if ($("appVersionBadge") && data.app_version) {
       const cTag = data.git_commit ? ` (${data.git_commit})` : "";
@@ -404,15 +407,18 @@
   function updateAuthHeaderUI() {
     const pill = $("btnAuthStatus");
     const histBtn = $("btnMyHistory");
+    const parkBtn = $("btnParkingReq");
     const real = isValidRealName(state.userName) ? state.userName.trim() : "";
     if (state.authenticated) {
       pill.textContent = real ? `✓ ${real} (변경)` : "실명 등록";
       pill.classList.add("ok");
       if (histBtn) histBtn.classList.remove("hidden");
+      if (parkBtn) parkBtn.classList.remove("hidden");
     } else {
       pill.textContent = "조교 인증";
       pill.classList.remove("ok");
       if (histBtn) histBtn.classList.add("hidden");
+      if (parkBtn) parkBtn.classList.add("hidden");
     }
     if (real) {
       if (!isValidRealName($("auditorNameInput").value)) $("auditorNameInput").value = real;
@@ -1035,6 +1041,27 @@
         renderFaultTiles();
       });
     });
+    renderFaultSelfGuide();
+  }
+
+  function renderFaultSelfGuide() {
+    const box = $("faultSelfGuideBox");
+    const sumEl = $("faultSelfGuideSummary");
+    const listEl = $("faultSelfGuideList");
+    if (!box || !listEl || !sumEl) return;
+    const sp = String(state.selectedSpaceTile || "");
+    let cat = "강의실";
+    if (sp.includes("화장실")) cat = "화장실";
+    else if (sp.includes("바자")) cat = "바자관";
+    else if (sp.includes("제빙기") || sp.includes("복합기") || sp.includes("비데")) cat = "주요설비";
+    const tips = (state.selfGuides && state.selfGuides[cat]) || [];
+    if (!tips.length) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    sumEl.textContent = `🔧 [${cat}] 신고 전 10초 자가점검 가이드 (터치하여 보기)`;
+    listEl.innerHTML = tips.map((t) => `<li>${esc(t)}</li>`).join("");
   }
 
   function renderFaultPhotoPreviews() {
@@ -1472,6 +1499,72 @@
     }
   }
 
+  async function openParkingReqModal(keepMsg = false) {
+    const uName = ($("auditorNameInput").value || state.userName || "").trim();
+    const modal = $("parkingReqModal");
+    const curBox = $("parkingCurrentBox");
+    const msgEl = $("parkingReqMsg");
+    if (!modal) return;
+    if (msgEl && !keepMsg) msgEl.textContent = "";
+    if (!isValidRealName(uName)) {
+      showToast("⚠️ 실명(2자 이상) 등록 후 차량 변경 요청이 가능합니다.");
+      return;
+    }
+    modal.classList.remove("hidden");
+    if (curBox) curBox.innerHTML = `<span style="color:#64748B;">${esc(uName)}님의 등록 차량 조회 중...</span>`;
+    try {
+      const res = await apiFetch(`/api/parking/my-status?name=${encodeURIComponent(uName)}`);
+      const regs = res.registered || [];
+      const reqs = res.requests || [];
+      const regHtml = regs.length
+        ? regs.map((r) => `<div>✅ 현재 등록: <b>슬롯 ${esc(r.슬롯번호)}</b> · <code>${esc(r.차량번호)}</code> (${esc(r.구분)})</div>`).join("")
+        : `<div>ℹ️ <b>${esc(uName)}</b>님 명의로 등록된 정기주차 슬롯이 아직 없습니다.</div>`;
+      const reqHtml = reqs.length
+        ? `<div style="margin-top:4px;color:#475569;">최근 요청: ${esc(reqs[0].변경유형)} · ${esc(reqs[0].신규차량번호)} (${esc(reqs[0].처리상태)})</div>`
+        : "";
+      if (curBox) curBox.innerHTML = regHtml + reqHtml;
+      if (regs.length && $("parkingCategorySel") && ["강사", "직원", "기타"].includes(regs[0].구분)) {
+        $("parkingCategorySel").value = regs[0].구분;
+      }
+    } catch (err) {
+      if (curBox) curBox.innerHTML = `<span style="color:#DC2626;">조회 오류: ${esc(err.message)}</span>`;
+    }
+  }
+
+  async function submitParkingRequest() {
+    const uName = ($("auditorNameInput").value || state.userName || "").trim();
+    const newPlate = ($("parkingNewPlate")?.value || "").replace(/\s+/g, "");
+    const msgEl = $("parkingReqMsg");
+    if (!isValidRealName(uName)) {
+      if (msgEl) { msgEl.style.color = "#DC2626"; msgEl.textContent = "⚠️ 실명(2자 이상)이 필요합니다."; }
+      return;
+    }
+    if (!newPlate) {
+      if (msgEl) { msgEl.style.color = "#DC2626"; msgEl.textContent = "⚠️ 신규·대차 차량번호를 입력하세요."; }
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/parking/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requester_name: uName,
+          category: $("parkingCategorySel")?.value || "강사",
+          change_type: $("parkingTypeSel")?.value || "차량 교체",
+          new_plate: newPlate,
+          reason: $("parkingReason")?.value || "",
+        }),
+      });
+      if ($("parkingNewPlate")) $("parkingNewPlate").value = "";
+      if ($("parkingReason")) $("parkingReason").value = "";
+      if (msgEl) { msgEl.style.color = "#059669"; msgEl.textContent = `✅ ${res.message || "요청 접수 완료"}`; }
+      showToast("🚗 차량 변경 요청이 Ops Hub로 전달되었습니다!", 3500);
+      await openParkingReqModal(true);
+    } catch (err) {
+      if (msgEl) { msgEl.style.color = "#DC2626"; msgEl.textContent = `❌ ${err.message}`; }
+    }
+  }
+
   function renderAll() {
     renderAuditSection();
     renderFaultTiles();
@@ -1626,6 +1719,9 @@
 
     if ($("btnMyHistory")) $("btnMyHistory").addEventListener("click", openMyHistoryModal);
     if ($("btnMyHistoryClose")) $("btnMyHistoryClose").addEventListener("click", () => $("myHistoryModal").classList.add("hidden"));
+    if ($("btnParkingReq")) $("btnParkingReq").addEventListener("click", () => openParkingReqModal(false));
+    if ($("btnParkingClose")) $("btnParkingClose").addEventListener("click", () => $("parkingReqModal").classList.add("hidden"));
+    if ($("btnParkingSubmit")) $("btnParkingSubmit").addEventListener("click", submitParkingRequest);
     if ($("btnFlushOffline")) $("btnFlushOffline").addEventListener("click", () => flushOfflineQueue(true));
     window.addEventListener("online", () => flushOfflineQueue(false));
 
