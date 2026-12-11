@@ -179,6 +179,9 @@
     state.stockItems = data.stock_items || [];
     state.tickets = data.tickets || [];
     state.qrZones = data.qr_zones || {};
+    if ($("appVersionBadge") && data.app_version) {
+      $("appVersionBadge").textContent = `${data.app_version} · ${data.app_updated_at || ""}`.trim();
+    }
 
     for (const item of state.auditItems) {
       if (!state.draftValues[item.key]) {

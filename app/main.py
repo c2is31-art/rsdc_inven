@@ -54,7 +54,10 @@ from app.sheets_service import (
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="러셀대치 현장 모바일 앱 (rsdc_inven)", version="4.0.0")
+APP_VERSION = "v4.3.0"
+APP_UPDATED_AT = "2026-12-11 19:00 KST"
+
+app = FastAPI(title="러셀대치 현장 모바일 앱 (rsdc_inven)", version="4.3.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -136,7 +139,13 @@ def _verify_auth_credentials(pin: str = "", token: str = "", header_token: str =
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "service": "rsdc_inven_mobile", "timestamp": get_kst_now()}
+    return {
+        "status": "ok",
+        "service": "rsdc_inven_mobile",
+        "version": APP_VERSION,
+        "updated_at": APP_UPDATED_AT,
+        "timestamp": get_kst_now(),
+    }
 
 
 @app.get("/")
@@ -203,6 +212,8 @@ def get_bootstrap(request: Request, token: str = Query(default="")):
     authed = _verify_auth_credentials(token=token, header_token=hdr_tok)
     payload = build_bootstrap_payload(include_private=authed)
     payload["authenticated"] = authed
+    payload["app_version"] = APP_VERSION
+    payload["app_updated_at"] = APP_UPDATED_AT
     return payload
 
 
