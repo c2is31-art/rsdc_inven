@@ -59,10 +59,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.5.0"
-APP_UPDATED_AT = "2026-12-11 23:20 KST"
+APP_VERSION = "v4.5.1"
+APP_UPDATED_AT = "2026-12-11 23:25 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.0")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -123,6 +123,7 @@ class ParkingChangeRequest(BaseModel):
     category: str = "강사"
     change_type: str = "차량 교체"
     old_plate: str = ""
+    old_plate_last4: str = ""
     new_plate: str
     reason: str = ""
 
@@ -452,6 +453,7 @@ def post_parking_request(req: ParkingChangeRequest, request: Request):
         category=req.category,
         change_type=req.change_type,
         old_plate=req.old_plate,
+        old_plate_last4=req.old_plate_last4,
         new_plate=req.new_plate,
         reason=req.reason,
     )

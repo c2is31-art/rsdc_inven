@@ -165,6 +165,8 @@ LOCAL_FILE_MAP: Dict[str, Path] = {
     SHEET_AUDIT: DATA_DIR / "daily_audit.json",
     SHEET_PURCHASE_REQUESTS: DATA_DIR / "purchase_requests.json",
     SHEET_TICKETS: DATA_DIR / "facility_tickets.json",
+    SHEET_PARKING_MASTER: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_master.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_master.json"),
+    SHEET_PARKING_REQUESTS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_requests.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_requests.json"),
 }
 
 _GS_CACHE: Dict[str, Any] = {"bundle": None, "ts": 0.0}
@@ -1264,6 +1266,20 @@ def _norm_plate(raw_plate: Any) -> str:
     return re.sub(r"\s+", "", str(raw_plate or "").strip())
 
 
+def mask_plate_number(raw_plate: Any) -> str:
+    """차량번호 개인정보 보호: 앞번호와 뒷 4자리 중 앞 2자리를 마스킹합니다 (예: 169허2683 -> ***허**83)."""
+    p = _norm_plate(raw_plate)
+    if not p:
+        return ""
+    m = re.match(r"^(\d{2,3})([가-힣])(\d{4})$", p)
+    if m:
+        head, kor, tail = m.groups()
+        return f"{'*' * len(head)}{kor}**{tail[-2:]}"
+    if len(p) <= 2:
+        return "*" * len(p)
+    return "*" * (len(p) - 2) + p[-2:]
+
+
 def get_my_parking_status(user_name: str) -> Dict[str, Any]:
     clean_u = re.sub(r"\s+", "", (user_name or "").strip()).lower()
     if len(clean_u) < 2:
@@ -1280,7 +1296,7 @@ def get_my_parking_status(user_name: str) -> Dict[str, Any]:
                 "슬롯번호": str(r.get("슬롯번호", "")),
                 "구분": str(r.get("구분", "")),
                 "차주명": str(r.get("차주명", "")),
-                "차량번호": str(r.get("차량번호", "")),
+                "차량번호": mask_plate_number(r.get("차량번호", "")),
                 "등록일_최근변경일": str(r.get("등록일_최근변경일", "")),
                 "비고": str(r.get("비고", "")),
             })
@@ -1291,7 +1307,10 @@ def get_my_parking_status(user_name: str) -> Dict[str, Any]:
         if not rm.empty:
             rm = rm.sort_values("요청일시", ascending=False)
             for _, rr in rm.head(10).iterrows():
-                req_list.append({k: str(rr.get(k, "")) for k in PARKING_REQUEST_COLUMNS})
+                row_out = {k: str(rr.get(k, "")) for k in PARKING_REQUEST_COLUMNS}
+                row_out["기존차량번호"] = mask_plate_number(row_out.get("기존차량번호", ""))
+                row_out["신규차량번호"] = mask_plate_number(row_out.get("신규차량번호", ""))
+                req_list.append(row_out)
 
     return {"ok": True, "registered": reg_list, "requests": req_list}
 
@@ -1301,25 +1320,40 @@ def submit_parking_change_request(
     category: str = "강사",
     change_type: str = "차량 교체",
     old_plate: str = "",
+    old_plate_last4: str = "",
     new_plate: str = "",
     reason: str = "",
 ) -> Tuple[bool, str, str]:
     clean_name = (requester_name or "").strip()
     plate_new = _norm_plate(new_plate)
     plate_old = _norm_plate(old_plate)
+    last4_in = re.sub(r"\D", "", str(old_plate_last4 or old_plate or ""))
     if len(clean_name) < 2:
         return False, "", "요청자 실명을 2자 이상 입력하세요."
     if not plate_new:
         return False, "", "변경·등록할 차량번호를 입력하세요."
 
-    # 기존 마스터에서 기존 차량번호 자동 조회 보조
-    if not plate_old:
-        pk_df = read_ws_df(SHEET_PARKING_MASTER, PARKING_MASTER_COLUMNS)
-        if not pk_df.empty:
-            clean_u = re.sub(r"\s+", "", clean_name).lower()
-            hit = pk_df[pk_df["차주명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
-            if not hit.empty:
-                plate_old = _norm_plate(hit.iloc[0].get("차량번호", ""))
+    # 기존 마스터에서 등록 차량 조회 및 본인 확인(기존 차량번호 뒷 4자리 일치 검증)
+    pk_df = read_ws_df(SHEET_PARKING_MASTER, PARKING_MASTER_COLUMNS)
+    clean_u = re.sub(r"\s+", "", clean_name).lower()
+    matched_plates: List[str] = []
+    if not pk_df.empty:
+        hit = pk_df[pk_df["차주명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
+        for _, hr in hit.iterrows():
+            hp = _norm_plate(hr.get("차량번호", ""))
+            if hp:
+                matched_plates.append(hp)
+
+    if matched_plates:
+        if len(last4_in) != 4:
+            return False, "", "본인 확인을 위해 기존 등록 차량번호 뒷 4자리 숫자를 정확히 입력하세요."
+        verified_plate = next((mp for mp in matched_plates if re.sub(r"\D", "", mp)[-4:] == last4_in), "")
+        if not verified_plate:
+            return False, "", "본인 확인 실패: 등록된 기존 차량번호 뒷 4자리가 일치하지 않습니다."
+        plate_old = verified_plate
+    else:
+        if change_type.strip() != "신규 등록 신청":
+            return False, "", "기존 등록 차량이 조회되지 않습니다. 신규 등록인 경우 변경 유형을 '신규 등록 신청'으로 선택하세요."
 
     now_s = get_kst_now()
     rid = f"PKR_{kst_now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}"

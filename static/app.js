@@ -1523,6 +1523,14 @@
         ? `<div style="margin-top:4px;color:#475569;">최근 요청: ${esc(reqs[0].변경유형)} · ${esc(reqs[0].신규차량번호)} (${esc(reqs[0].처리상태)})</div>`
         : "";
       if (curBox) curBox.innerHTML = regHtml + reqHtml;
+      if ($("parkingOldLast4Wrap")) {
+        if (regs.length) {
+          $("parkingOldLast4Wrap").classList.remove("hidden");
+        } else {
+          $("parkingOldLast4Wrap").classList.add("hidden");
+          if ($("parkingTypeSel")) $("parkingTypeSel").value = "신규 등록 신청";
+        }
+      }
       if (regs.length && $("parkingCategorySel") && ["강사", "직원", "기타"].includes(regs[0].구분)) {
         $("parkingCategorySel").value = regs[0].구분;
       }
@@ -1534,9 +1542,15 @@
   async function submitParkingRequest() {
     const uName = ($("auditorNameInput").value || state.userName || "").trim();
     const newPlate = ($("parkingNewPlate")?.value || "").replace(/\s+/g, "");
+    const oldLast4 = ($("parkingOldLast4")?.value || "").replace(/\D/g, "");
+    const needsLast4 = $("parkingOldLast4Wrap") && !$("parkingOldLast4Wrap").classList.contains("hidden");
     const msgEl = $("parkingReqMsg");
     if (!isValidRealName(uName)) {
       if (msgEl) { msgEl.style.color = "#DC2626"; msgEl.textContent = "⚠️ 실명(2자 이상)이 필요합니다."; }
+      return;
+    }
+    if (needsLast4 && oldLast4.length !== 4) {
+      if (msgEl) { msgEl.style.color = "#DC2626"; msgEl.textContent = "⚠️ 본인 확인용 기존 차량번호 뒷 4자리를 입력하세요."; }
       return;
     }
     if (!newPlate) {
@@ -1551,10 +1565,12 @@
           requester_name: uName,
           category: $("parkingCategorySel")?.value || "강사",
           change_type: $("parkingTypeSel")?.value || "차량 교체",
+          old_plate_last4: oldLast4,
           new_plate: newPlate,
           reason: $("parkingReason")?.value || "",
         }),
       });
+      if ($("parkingOldLast4")) $("parkingOldLast4").value = "";
       if ($("parkingNewPlate")) $("parkingNewPlate").value = "";
       if ($("parkingReason")) $("parkingReason").value = "";
       if (msgEl) { msgEl.style.color = "#059669"; msgEl.textContent = `✅ ${res.message || "요청 접수 완료"}`; }
