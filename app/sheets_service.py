@@ -549,7 +549,7 @@ def send_dooray_message(title: str, body: str, color: str = "#2563EB") -> Tuple[
         return False, "두레이 웹훅 URL 미설정"
     try:
         payload = {
-            "botName": "러셀대치 현장 앱",
+            "botName": "러셀대치 퀵체크",
             "text": f"📣 **{title}** ({get_kst_now()})",
             "attachments": [{"title": title, "text": body.strip(), "color": color}],
         }

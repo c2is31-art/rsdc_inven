@@ -54,10 +54,10 @@ from app.sheets_service import (
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-APP_VERSION = "v4.3.0"
-APP_UPDATED_AT = "2026-12-11 19:00 KST"
+APP_VERSION = "v4.3.1"
+APP_UPDATED_AT = "2026-12-11 19:45 KST"
 
-app = FastAPI(title="러셀대치 현장 모바일 앱 (rsdc_inven)", version="4.3.0")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.3.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
