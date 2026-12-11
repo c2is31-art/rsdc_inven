@@ -1371,7 +1371,13 @@
     const tabParam = (params.get("tab") || "").trim();
 
     if (zone || unit || qr === "1") {
-      const meta = (qrCatalog && qrCatalog[zone]) || null;
+      const legacyWcMap = {
+        "5F_WC": { 구역유형: "화장실", 층: "5F", 세부위치: "5층 화장실" },
+        "4F_WC": { 구역유형: "화장실", 층: "4F", 세부위치: "4층 화장실" },
+        "3F_WC": { 구역유형: "화장실", 층: "3F", 세부위치: "3층 화장실" },
+        "2F_WC": { 구역유형: "화장실", 층: "2F", 세부위치: "2층 화장실" },
+      };
+      const meta = (qrCatalog && qrCatalog[zone]) || legacyWcMap[zone] || null;
       if (meta) {
         state.selectedFloorTile = meta.층 || "4F";
         if (meta.구역유형 === "화장실") {
