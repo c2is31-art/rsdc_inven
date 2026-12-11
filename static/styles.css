@@ -891,3 +891,116 @@ textarea {
 .stock-row-card.low {
   border-left: 3px solid var(--red);
 }
+
+/* 오프라인 큐 배너 */
+.offline-banner {
+  background: #fef3c7;
+  border-bottom: 1px solid #f59e0b;
+  color: #92400e;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.offline-banner.hidden {
+  display: none;
+}
+
+/* 실명 빠른 선택 칩 */
+.quick-name-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.quick-name-bar.hidden {
+  display: none;
+}
+
+.quick-name-chip {
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.quick-name-chip.active {
+  background: var(--navy);
+  color: #fff;
+  border-color: var(--navy);
+}
+
+/* 타 층 이동 패널 */
+.transfer-panel {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius);
+}
+
+.transfer-panel.hidden {
+  display: none;
+}
+
+.tr-floor-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.tr-floor-chip {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 800;
+  border: 1px solid #93c5fd;
+  background: #fff;
+  color: #1e3a8a;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.tr-floor-chip.selected {
+  background: var(--blue);
+  color: #fff;
+  border-color: var(--blue);
+}
+
+/* 내 이력 버튼 & 모달 행 */
+.btn-history-mini {
+  min-height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #f8fafc;
+  color: var(--navy);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.btn-history-mini.hidden {
+  display: none;
+}
+
+.history-row {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--navy);
+  padding: 6px 8px;
+  margin-bottom: 5px;
+  background: #fff;
+  border-radius: var(--radius);
+}

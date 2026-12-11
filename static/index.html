@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.3.1 · 2026-12-11 19:45 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.4.0 · 2026-12-11 22:00 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -34,6 +34,11 @@
     </div>
   </div>
 
+  <div id="offlineQueueBanner" class="offline-banner hidden">
+    <span id="offlineQueueText">📡 오프라인 대기 0건</span>
+    <button type="button" id="btnFlushOffline" class="btn-secondary" style="min-height:30px;padding:0 8px;font-size:11px;">지금 재전송</button>
+  </div>
+
   <div id="toastBar" class="toast-bar hidden"></div>
 
   <main class="main-container">
@@ -42,12 +47,16 @@
       <div class="audit-sticky-progress">
         <div class="progress-head">
           <span id="auditProgressText">전체 진행률: 0 / 0 품목 확인 완료</span>
-          <span id="auditDraftBadge" style="font-size:11px;color:#64748B;">자동 임시저장</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="btnMyHistory" class="btn-history-mini hidden">📜 내 이력</button>
+            <span id="auditDraftBadge" style="font-size:11px;color:#64748B;">자동 임시저장</span>
+          </div>
         </div>
         <div class="progress-track">
           <div id="auditProgressFill" class="progress-fill" style="width:0%"></div>
         </div>
         <div id="auditFloorChips" class="floor-chips"></div>
+        <div id="auditQuickNames" class="quick-name-bar hidden"></div>
       </div>
 
       <div id="auditSubmittedBanner" class="audit-status-banner hidden"></div>
@@ -126,6 +135,7 @@
 
         <label class="field-label" for="buyRequesterInput">요청자 실명 (필수)</label>
         <input id="buyRequesterInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+        <div id="buyQuickNames" class="quick-name-bar hidden"></div>
 
         <div style="margin-top:10px;">
           <button type="button" id="btnBuySubmit" class="btn-primary" style="width:100%;">🛒 구매요청 등록</button>
@@ -153,6 +163,9 @@
           <label class="field-label" for="faultDetailLoc">세부 위치 (선택 · 자동 입력됨)</label>
           <input id="faultDetailLoc" type="text" class="text-input" placeholder="예: 7층 남자화장실 2번째 칸 / 4-3관 12번" />
 
+          <label class="field-label" for="faultEquipUnit">세부 기기번호 · 호수 (선택 · QR 자동 지정)</label>
+          <input id="faultEquipUnit" type="text" class="text-input" placeholder="예: 비데-12 / 복합기-7F" />
+
           <label class="field-label">긴급도</label>
           <div id="faultUrgTiles" class="tile-grid-space"></div>
 
@@ -165,6 +178,7 @@
 
           <label class="field-label" for="faultReporter">신고자 실명 (필수)</label>
           <input id="faultReporter" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+          <div id="faultQuickNames" class="quick-name-bar hidden"></div>
 
           <div style="margin-top:12px;">
             <button type="button" id="btnFaultSubmit" class="btn-primary" style="width:100%;">🚨 고장 신고 등록</button>
@@ -220,6 +234,7 @@
       <p id="authModalDesc" style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.</p>
       <label class="field-label" for="authNameInput">본인 실명 (필수)</label>
       <input id="authNameInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+      <div id="authQuickNames" class="quick-name-bar hidden"></div>
       <div id="authPinWrap">
         <label class="field-label" for="authPinInput">현장 PIN 번호 (4자리)</label>
         <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="PIN 입력 (기본 2026)" />
@@ -260,6 +275,17 @@
     <div class="modal-img-card">
       <img id="photoModalImg" src="" alt="현장 사진 확대" />
       <button type="button" id="btnPhotoModalClose" class="btn-secondary" style="width:100%;">닫기</button>
+    </div>
+  </div>
+
+  <!-- 내 최근 실사·구매 내역 모달 -->
+  <div id="myHistoryModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-height:82vh;overflow-y:auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="margin:0;font-size:15px;">📜 내 최근 실사·구매 이력</h3>
+        <button type="button" id="btnMyHistoryClose" class="btn-secondary" style="min-height:30px;padding:0 8px;font-size:11px;">닫기</button>
+      </div>
+      <div id="myHistoryBody" style="font-size:12px;color:#1E293B;">불러오는 중...</div>
     </div>
   </div>
 

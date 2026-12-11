@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -41,6 +42,7 @@ from app.sheets_service import (
     format_tickets_list,
     get_expected_auth_cfg,
     get_kst_now,
+    get_my_submission_history,
     kst_now,
     normalize_battery_name,
     normalize_master_df,
@@ -54,10 +56,11 @@ from app.sheets_service import (
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-APP_VERSION = "v4.3.1"
-APP_UPDATED_AT = "2026-12-11 19:45 KST"
+_COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
+APP_VERSION = "v4.4.0"
+APP_UPDATED_AT = "2026-12-11 22:00 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.3.1")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -90,6 +93,8 @@ class AuditEntryItem(BaseModel):
     금일입고량: int = 0
     안전재고_기준: int = 5
     급감_사유: str = ""
+    transfer_to_floor: str = ""
+    transfer_qty: int = 0
 
 
 class AuditSubmitRequest(BaseModel):
@@ -143,6 +148,7 @@ def health_check():
         "status": "ok",
         "service": "rsdc_inven_mobile",
         "version": APP_VERSION,
+        "git_commit": _COMMIT_SHORT,
         "updated_at": APP_UPDATED_AT,
         "timestamp": get_kst_now(),
     }
@@ -213,8 +219,23 @@ def get_bootstrap(request: Request, token: str = Query(default="")):
     payload = build_bootstrap_payload(include_private=authed)
     payload["authenticated"] = authed
     payload["app_version"] = APP_VERSION
+    payload["git_commit"] = _COMMIT_SHORT
     payload["app_updated_at"] = APP_UPDATED_AT
     return payload
+
+
+@app.get("/api/my-history")
+def get_my_history(
+    request: Request,
+    name: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=50),
+    token: str = Query(default=""),
+):
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="개인 제출 이력 조회는 직원·조교 인증이 필요합니다.")
+    real_u = _require_real_name(name, "실명")
+    return get_my_submission_history(user_name=real_u, limit=limit)
 
 
 @app.post("/api/audit/submit")
@@ -402,6 +423,7 @@ async def submit_ticket(
     space: str = Form(...),
     zone_group: str = Form(default=""),
     detail_loc: str = Form(default=""),
+    equip_unit: str = Form(default=""),
     urgency: str = Form(default="P1 (당일·24시간 내)"),
     description: str = Form(...),
     reporter: str = Form(default="현장신고"),
@@ -424,17 +446,18 @@ async def submit_ticket(
         else:
             inferred_group = "로비 및 복도"
 
-    joined = f"{space} {detail_loc} {description}"
+    unit_s = equip_unit.strip()
+    joined = f"{space} {detail_loc} {unit_s} {description}"
     if any(k in joined for k in ("비데", "노즐", "변기")):
-        equip_link = "비데(82대)"
+        equip_link = f"비데({unit_s})" if unit_s else "비데(82대)"
     elif any(k in joined for k in ("복합기", "프린터", "토너", "용지걸림")):
-        equip_link = "고속복합기(13대)"
+        equip_link = f"고속복합기({unit_s})" if unit_s else "고속복합기(13대)"
     elif "제빙기" in joined:
-        equip_link = "5층 제빙기"
+        equip_link = unit_s or "5층 제빙기"
     elif "온수기" in joined:
-        equip_link = "4층 온수기"
+        equip_link = unit_s or "4층 온수기"
     else:
-        equip_link = "일반시설"
+        equip_link = unit_s or "일반시설"
 
     uploaded_urls: List[str] = []
     for pf in (photos or [])[:3]:
@@ -448,6 +471,8 @@ async def submit_ticket(
     tid = f"TKT_{now_dt.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}"
     due_h = 2 if "P0" in urgency else (24 if "P1" in urgency else (72 if "P2" in urgency else 168))
     loc_label = detail_loc.strip() or f"{floor} {space}".strip()
+    if unit_s and unit_s not in loc_label:
+        loc_label = f"{loc_label} ({unit_s})"
 
     t_row = {
         "티켓ID": tid,
@@ -472,7 +497,7 @@ async def submit_ticket(
         "최종업데이트일시": now_dt.strftime("%Y-%m-%d %H:%M"),
     }
     ok_t, msg_t = append_ws_row(SHEET_TICKETS, t_row, columns=TICKET_COLUMNS)
-    asset_note = _link_bidet_or_copier_if_matched(tid, floor, loc_label, equip_link, description.strip(), rep_name)
+    asset_note = _link_bidet_or_copier_if_matched(tid, floor, loc_label, equip_link, description.strip(), rep_name, equip_unit=unit_s)
 
     if "P0" in urgency or "P1" in urgency:
         send_dooray_message(

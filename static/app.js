@@ -4,6 +4,10 @@
 
   const AUTH_STORAGE_KEY = "rsdc_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
+  const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
+  const IDB_NAME = "rsdc_offline_db";
+  const IDB_STORE = "queue";
+  const AUDIT_FLOORS = ["2F", "6F", "7F", "바자관"];
   const GENERIC_NAMES = new Set(["마감조교", "현장조교", "현장신고", "현장담당", "조교", "직원", "qr현장신고", "관리자"]);
   const REASON_TAGS = ["행사 대량 사용", "타 층 이동", "파손/폐기"];
   const FLOOR_TILES = ["2F", "3F", "4F", "5F", "6F", "7F", "별관"];
@@ -22,17 +26,19 @@
     authenticated: false,
     authToken: "",
     userName: "",
+    staffNames: [],
     authModalNameOnly: false,
     auditItems: [],
     submittedFloors: {},
     activeAuditFloor: "2F",
-    draftValues: {}, // key -> { boxes, pieces, confirmed, reasonTag }
+    draftValues: {}, // key -> { boxes, pieces, confirmed, reasonTag, transferTo, transferQty }
     stockItems: [],
     activeStockFloor: "전체",
     tickets: [],
     selectedFloorTile: "7F",
     selectedSpaceTile: "남자화장실",
     selectedUrgency: "P1 (당일·24시간 내)",
+    faultEquipUnit: "",
     faultPhotos: [], // { name, blob, dataUrl }
     currentStockAlert: null,
     deferredInstallPrompt: null,
@@ -137,6 +143,8 @@
             pieces: Math.max(0, Number(d.pieces) || 0),
             confirmed: Boolean(d.confirmed),
             reasonTag: String(d.reasonTag || ""),
+            transferTo: String(d.transferTo || ""),
+            transferQty: Math.max(0, Number(d.transferQty) || 0),
           };
           restoredCount += 1;
         }
@@ -147,6 +155,192 @@
     } catch {
       return false;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recent Real Names & Offline Queue (IndexedDB)
+  // ---------------------------------------------------------------------------
+  function loadRecentNames() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(RECENT_NAMES_KEY) || "[]");
+      return Array.isArray(arr) ? arr.filter(isValidRealName) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function recordRecentName(name) {
+    const clean = String(name || "").trim();
+    if (!isValidRealName(clean)) return;
+    const next = [clean, ...loadRecentNames().filter((x) => x !== clean)].slice(0, 8);
+    try {
+      localStorage.setItem(RECENT_NAMES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  function getQuickNamesList() {
+    const merged = [];
+    const seen = new Set();
+    const sources = state.authenticated ? [...(state.staffNames || []), ...loadRecentNames()] : loadRecentNames();
+    for (const nm of sources) {
+      const c = String(nm || "").trim();
+      if (isValidRealName(c) && !seen.has(c)) {
+        seen.add(c);
+        merged.push(c);
+      }
+    }
+    return merged.slice(0, 12);
+  }
+
+  function renderQuickNameChips(containerId, targetInputId, onPick) {
+    const box = $(containerId);
+    const inp = $(targetInputId);
+    if (!box || !inp) return;
+    const list = getQuickNamesList();
+    if (!list.length) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const curVal = inp.value.trim();
+    box.classList.remove("hidden");
+    box.innerHTML = list
+      .map((nm) => `<button type="button" class="quick-name-chip ${curVal === nm ? "active" : ""}" data-qname="${esc(nm)}">${esc(nm)}</button>`)
+      .join("");
+    box.querySelectorAll(".quick-name-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nm = btn.dataset.qname;
+        inp.value = nm;
+        if (onPick) onPick(nm);
+        renderAllQuickNameBars();
+      });
+    });
+  }
+
+  function renderAllQuickNameBars() {
+    renderQuickNameChips("auditQuickNames", "auditorNameInput", (nm) => {
+      state.userName = nm;
+      saveDraft();
+    });
+    renderQuickNameChips("buyQuickNames", "buyRequesterInput");
+    renderQuickNameChips("faultQuickNames", "faultReporter");
+    renderQuickNameChips("authQuickNames", "authNameInput");
+  }
+
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error("IndexedDB unavailable"));
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: "id", autoIncrement: true });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("IndexedDB open error"));
+    });
+  }
+
+  async function idbGetAll() {
+    try {
+      const db = await idbOpen();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const r = tx.objectStore(IDB_STORE).getAll();
+        r.onsuccess = () => resolve(r.result || []);
+        r.onerror = () => resolve([]);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async function idbAdd(item) {
+    const db = await idbOpen();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const r = tx.objectStore(IDB_STORE).add(item);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+
+  async function idbDelete(id) {
+    const db = await idbOpen();
+    return new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  }
+
+  async function refreshOfflineBanner() {
+    const items = await idbGetAll();
+    const banner = $("offlineQueueBanner");
+    const txt = $("offlineQueueText");
+    if (!banner || !txt) return;
+    if (items.length > 0) {
+      txt.textContent = `📡 오프라인 임시 대기 ${items.length}건 (네트워크 복구 시 자동 전송)`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function isNetworkFailure(err) {
+    if (!navigator.onLine) return true;
+    const msg = String(err && err.message ? err.message : err || "").toLowerCase();
+    return err instanceof TypeError || msg.includes("failed to fetch") || msg.includes("network") || msg.includes("load failed");
+  }
+
+  async function flushOfflineQueue(manual = false) {
+    const items = await idbGetAll();
+    if (!items.length) {
+      await refreshOfflineBanner();
+      return 0;
+    }
+    let sent = 0;
+    for (const q of items) {
+      try {
+        if (q.kind === "audit") {
+          await apiFetch("/api/audit/submit", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(q.payload),
+          });
+          await idbDelete(q.id);
+          sent += 1;
+        } else if (q.kind === "fault") {
+          const fd = new FormData();
+          for (const [k, v] of Object.entries(q.fields || {})) {
+            fd.append(k, v);
+          }
+          for (const p of (q.photos || []).slice(0, 3)) {
+            if (p && p.blob) fd.append("photos", p.blob, p.name || "fault.jpg");
+          }
+          await apiFetch("/api/tickets/submit", { method: "POST", body: fd });
+          await idbDelete(q.id);
+          sent += 1;
+        }
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          break;
+        }
+        if (String(err.message || "").includes("401")) break;
+      }
+    }
+    await refreshOfflineBanner();
+    if (sent > 0) {
+      showToast(`✅ 오프라인 대기 ${sent}건을 자동 전송했습니다.`, 4000);
+      await loadBootstrap();
+    } else if (manual && items.length > 0) {
+      showToast("⚠️ 아직 서버에 연결되지 않았습니다.", 3000);
+    }
+    return sent;
   }
 
   // ---------------------------------------------------------------------------
@@ -179,8 +373,10 @@
     state.stockItems = data.stock_items || [];
     state.tickets = data.tickets || [];
     state.qrZones = data.qr_zones || {};
+    state.staffNames = state.authenticated ? (data.staff_names || []) : [];
     if ($("appVersionBadge") && data.app_version) {
-      $("appVersionBadge").textContent = `${data.app_version} · ${data.app_updated_at || ""}`.trim();
+      const cTag = data.git_commit ? ` (${data.git_commit})` : "";
+      $("appVersionBadge").textContent = `${data.app_version}${cTag} · ${data.app_updated_at || ""}`.trim();
     }
 
     for (const item of state.auditItems) {
@@ -190,6 +386,8 @@
           pieces: Number(item.초기_낱개) || 0,
           confirmed: Boolean(item.기제출여부),
           reasonTag: String(item.기제출사유 || "").replace("현장정수실사 | 급감사유:", ""),
+          transferTo: "",
+          transferQty: 0,
         };
       }
     }
@@ -205,19 +403,23 @@
 
   function updateAuthHeaderUI() {
     const pill = $("btnAuthStatus");
+    const histBtn = $("btnMyHistory");
     const real = isValidRealName(state.userName) ? state.userName.trim() : "";
     if (state.authenticated) {
       pill.textContent = real ? `✓ ${real} (변경)` : "실명 등록";
       pill.classList.add("ok");
+      if (histBtn) histBtn.classList.remove("hidden");
     } else {
       pill.textContent = "조교 인증";
       pill.classList.remove("ok");
+      if (histBtn) histBtn.classList.add("hidden");
     }
     if (real) {
       if (!isValidRealName($("auditorNameInput").value)) $("auditorNameInput").value = real;
       if ($("buyRequesterInput") && !isValidRealName($("buyRequesterInput").value)) $("buyRequesterInput").value = real;
       if ($("faultReporter") && !isValidRealName($("faultReporter").value)) $("faultReporter").value = real;
     }
+    renderAllQuickNameBars();
   }
 
   // ---------------------------------------------------------------------------
@@ -366,8 +568,37 @@
           const v = state.draftValues[key];
           const tag = tBtn.dataset.tag;
           v.reasonTag = v.reasonTag === tag ? "" : tag;
+          if (v.reasonTag === "타 층 이동" && !v.transferTo) {
+            const firstOther = AUDIT_FLOORS.find((f) => f !== item.floor);
+            if (firstOther) v.transferTo = firstOther;
+            if (!v.transferQty) v.transferQty = 1;
+          }
           saveDraft();
           refreshAuditCardDOM(card, item);
+        });
+      });
+
+      card.querySelectorAll(".tr-floor-chip").forEach((fBtn) => {
+        fBtn.addEventListener("click", () => {
+          const v = state.draftValues[key];
+          v.transferTo = fBtn.dataset.dst;
+          if (!v.transferQty) v.transferQty = 1;
+          v.confirmed = true;
+          saveDraft();
+          refreshAuditCardDOM(card, item);
+          updateAuditProgressUI();
+        });
+      });
+
+      card.querySelectorAll(".btn-tr-step").forEach((sBtn) => {
+        sBtn.addEventListener("click", () => {
+          const v = state.draftValues[key];
+          const delta = Number(sBtn.dataset.delta) || 0;
+          v.transferQty = Math.max(0, (Number(v.transferQty) || 0) + delta);
+          v.confirmed = true;
+          saveDraft();
+          refreshAuditCardDOM(card, item);
+          updateAuditProgressUI();
         });
       });
     });
@@ -407,10 +638,19 @@
 
     const dropEl = card.querySelector(".drop-reason-box");
     if (dropEl) {
-      dropEl.classList.toggle("hidden", !calc.isSharpDrop);
+      dropEl.classList.toggle("hidden", !calc.isSharpDrop && v.reasonTag !== "타 층 이동");
       dropEl.querySelectorAll(".reason-tag").forEach((tb) => {
         tb.classList.toggle("selected", v.reasonTag === tb.dataset.tag);
       });
+      const trPanel = dropEl.querySelector(".transfer-panel");
+      if (trPanel) {
+        trPanel.classList.toggle("hidden", v.reasonTag !== "타 층 이동");
+        trPanel.querySelectorAll(".tr-floor-chip").forEach((fb) => {
+          fb.classList.toggle("selected", v.transferTo === fb.dataset.dst);
+        });
+        const qSpan = trPanel.querySelector("[data-tr-qty]");
+        if (qSpan) qSpan.textContent = String(Number(v.transferQty) || 0);
+      }
     }
   }
 
@@ -467,6 +707,10 @@
     const tagsHtml = REASON_TAGS.map(
       (t) => `<button type="button" class="reason-tag ${v.reasonTag === t ? "selected" : ""}" data-tag="${esc(t)}">${esc(t)}</button>`
     ).join("");
+    const dstFloorChips = AUDIT_FLOORS.filter((f) => f !== it.floor)
+      .map((f) => `<button type="button" class="tr-floor-chip ${v.transferTo === f ? "selected" : ""}" data-dst="${esc(f)}">→ ${esc(f)}</button>`)
+      .join("");
+    const trUnitLabel = mode === "박스 전용" ? boxU : pieceU;
 
     return `
       <div class="audit-card ${calc.isModified ? "modified" : ""} ${v.confirmed ? "confirmed" : ""}" data-key="${esc(it.key)}">
@@ -478,9 +722,22 @@
           <button type="button" class="btn-unchanged ${v.confirmed ? "active" : ""}">${v.confirmed ? "확인됨 ✓" : "변동 없음 ✓"}</button>
         </div>
         <div class="audit-controls-row">${steppersHtml}</div>
-        <div class="drop-reason-box ${calc.isSharpDrop ? "" : "hidden"}">
+        <div class="drop-reason-box ${calc.isSharpDrop || v.reasonTag === "타 층 이동" ? "" : "hidden"}">
           <div class="drop-reason-title">⚠️ 전일 대비 급감 감지 — 사유 태그 선택</div>
           <div class="tag-row">${tagsHtml}</div>
+          <div class="transfer-panel ${v.reasonTag === "타 층 이동" ? "" : "hidden"}">
+            <div class="tr-floor-row">
+              <span style="font-size:11px;font-weight:800;color:#1E3A8A;">이동 도착층:</span>
+              ${dstFloorChips}
+            </div>
+            <div class="stepper-group">
+              <span class="stepper-label">이동수량</span>
+              <button type="button" class="btn-step minus btn-tr-step" data-delta="-1" aria-label="이동 감소">−</button>
+              <span class="qty-box" data-tr-qty>${Number(v.transferQty) || 0}</span>
+              <button type="button" class="btn-step btn-tr-step" data-delta="1" aria-label="이동 증가">+</button>
+              <span class="unit-suffix">${trUnitLabel}</span>
+            </div>
+          </div>
         </div>
       </div>`;
   }
@@ -503,8 +760,11 @@
     }
 
     const entries = state.auditItems.map((it) => {
-      const v = state.draftValues[it.key] || { boxes: 0, pieces: 0, confirmed: true, reasonTag: "" };
+      const v = state.draftValues[it.key] || { boxes: 0, pieces: 0, confirmed: true, reasonTag: "", transferTo: "", transferQty: 0 };
       v.confirmed = true;
+      const pq = Math.max(1, Number(it.박스당_입수량) || 1);
+      const rawTr = v.reasonTag === "타 층 이동" && v.transferTo && Number(v.transferQty) > 0 ? Number(v.transferQty) : 0;
+      const trPcs = rawTr > 0 ? (it.실사_입력단위 === "박스 전용" ? rawTr * pq : rawTr) : 0;
       return {
         floor: it.floor,
         품목ID: it.품목ID,
@@ -519,28 +779,42 @@
         금일입고량: it.금일입고량,
         안전재고_기준: it.안전재고_기준,
         급감_사유: v.reasonTag || "",
+        transfer_to_floor: v.reasonTag === "타 층 이동" ? (v.transferTo || "") : "",
+        transfer_qty: trPcs,
       };
     });
 
     const btn = $("btnAuditSubmit");
     btn.disabled = true;
     btn.textContent = "제출 중...";
+    recordRecentName(auditor);
+    const submitBody = {
+      auditor_name: auditor,
+      target_floors: ["2F", "6F", "7F", "바자관"],
+      entries,
+    };
     try {
-      const auditor = $("auditorNameInput").value.trim() || state.userName;
       const res = await apiFetch("/api/audit/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          auditor_name: auditor,
-          target_floors: ["2F", "6F", "7F", "바자관"],
-          entries,
-        }),
+        body: JSON.stringify(submitBody),
       });
       saveDraft();
       showToast(`✅ ${res.message}`, 4000);
       await loadBootstrap();
     } catch (err) {
-      showToast(`❌ 제출 실패: ${err.message}`, 4000);
+      if (isNetworkFailure(err)) {
+        try {
+          await idbAdd({ kind: "audit", payload: submitBody, createdAt: Date.now() });
+          await refreshOfflineBanner();
+          saveDraft();
+          showToast("📡 오프라인 대기함에 저장되었습니다 (연결 복구 시 자동 전송)", 4500);
+        } catch {
+          showToast(`❌ 제출 실패: ${err.message}`, 4000);
+        }
+      } else {
+        showToast(`❌ 제출 실패: ${err.message}`, 4000);
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = "✅ 금일 마감실사 제출 및 두레이 전송";
@@ -670,6 +944,7 @@
         }),
       });
       showToast(`✅ ${res.message}`, 4000);
+      recordRecentName(requester);
       $("buyUrl").value = "";
       $("buyImageInput").value = "";
       $("buyItemName").value = "";
@@ -812,14 +1087,21 @@
     const btn = $("btnFaultSubmit");
     btn.disabled = true;
     btn.textContent = "접수 중...";
+    recordRecentName(reporter);
+    const equipUnitVal = ($("faultEquipUnit")?.value || state.faultEquipUnit || "").trim();
+    const detailLocVal = $("faultDetailLoc").value.trim();
+    const fieldsObj = {
+      floor: state.selectedFloorTile,
+      space: state.selectedSpaceTile,
+      detail_loc: detailLocVal,
+      equip_unit: equipUnitVal,
+      urgency: state.selectedUrgency,
+      description: desc,
+      reporter,
+    };
     try {
       const fd = new FormData();
-      fd.append("floor", state.selectedFloorTile);
-      fd.append("space", state.selectedSpaceTile);
-      fd.append("detail_loc", $("faultDetailLoc").value.trim());
-      fd.append("urgency", state.selectedUrgency);
-      fd.append("description", desc);
-      fd.append("reporter", reporter);
+      for (const [k, v] of Object.entries(fieldsObj)) fd.append(k, v);
       for (const p of state.faultPhotos.slice(0, 3)) {
         fd.append("photos", p.blob, p.name);
       }
@@ -827,12 +1109,32 @@
       showToast(`✅ ${res.message}`, 4000);
       $("faultDesc").value = "";
       $("faultDetailLoc").value = "";
+      if ($("faultEquipUnit")) $("faultEquipUnit").value = "";
+      state.faultEquipUnit = "";
       state.faultPhotos = [];
       renderFaultPhotoPreviews();
       await refreshTicketsOnly();
       switchFaultSub("list");
     } catch (err) {
-      showToast(`❌ 접수 실패: ${err.message}`, 4000);
+      if (isNetworkFailure(err)) {
+        try {
+          await idbAdd({
+            kind: "fault",
+            fields: fieldsObj,
+            photos: state.faultPhotos.slice(0, 3).map((p) => ({ name: p.name, blob: p.blob })),
+            createdAt: Date.now(),
+          });
+          await refreshOfflineBanner();
+          $("faultDesc").value = "";
+          state.faultPhotos = [];
+          renderFaultPhotoPreviews();
+          showToast("📡 오프라인 대기함에 고장신고를 임시 저장했습니다 (연결 시 자동 전송)", 4500);
+        } catch {
+          showToast(`❌ 접수 실패: ${err.message}`, 4000);
+        }
+      } else {
+        showToast(`❌ 접수 실패: ${err.message}`, 4000);
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = "🚨 고장 신고 등록";
@@ -1012,6 +1314,7 @@
       $("authPinWrap").classList.remove("hidden");
     }
     $("authModal").classList.remove("hidden");
+    renderQuickNameChips("authQuickNames", "authNameInput");
     $("authNameInput").focus();
   }
 
@@ -1027,6 +1330,7 @@
       state.userName = uName;
       state.authModalNameOnly = false;
       saveStoredAuth(state.authToken, uName, 30);
+      recordRecentName(uName);
       $("authModal").classList.add("hidden");
       updateAuthHeaderUI();
       showToast(`✅ ${uName}님 실명 저장 완료`);
@@ -1048,6 +1352,7 @@
       state.userName = uName;
       state.authenticated = true;
       saveStoredAuth(res.auth_token, uName, 30);
+      recordRecentName(uName);
       $("authModal").classList.add("hidden");
       await loadBootstrap();
       switchTab(state.pendingProtectedTab || "audit");
@@ -1061,10 +1366,11 @@
   function applyQrQueryParams(qrCatalog) {
     const params = new URLSearchParams(window.location.search);
     const zone = (params.get("zone") || "").trim();
+    const unit = (params.get("unit") || "").trim();
     const qr = (params.get("qr") || "").trim();
     const tabParam = (params.get("tab") || "").trim();
 
-    if (zone || qr === "1") {
+    if (zone || unit || qr === "1") {
       const meta = (qrCatalog && qrCatalog[zone]) || null;
       if (meta) {
         state.selectedFloorTile = meta.층 || "4F";
@@ -1076,7 +1382,14 @@
           state.selectedSpaceTile = "제빙기·복합기·비데";
         }
         $("faultDetailLoc").value = meta.세부위치 || "";
-        $("qrBanner").innerHTML = `<b>📱 QR 구역 자동 지정:</b> [${esc(meta.구역유형)}] ${esc(meta.세부위치)} (무로그인 바로 신고)`;
+      }
+      state.faultEquipUnit = unit;
+      if ($("faultEquipUnit")) $("faultEquipUnit").value = unit;
+
+      const unitTag = unit ? ` · <b>[기기: ${esc(unit)}]</b>` : "";
+      if (meta || unit) {
+        const locTxt = meta ? `[${esc(meta.구역유형)}] ${esc(meta.세부위치)}` : esc(zone || "현장 QR");
+        $("qrBanner").innerHTML = `<b>📱 QR 구역 자동 지정:</b> ${locTxt}${unitTag} (무로그인 바로 신고)`;
         $("qrBanner").classList.remove("hidden");
       }
       renderFaultTiles();
@@ -1095,11 +1408,70 @@
     return false;
   }
 
+  async function openMyHistoryModal() {
+    const uName = ($("auditorNameInput").value || state.userName || "").trim();
+    const modal = $("myHistoryModal");
+    const body = $("myHistoryBody");
+    if (!isValidRealName(uName)) {
+      showToast("⚠️ 실명(2자 이상) 입력 후 내 이력을 확인할 수 있습니다.");
+      return;
+    }
+    body.innerHTML = `<div style="padding:12px;text-align:center;color:#64748B;">조회 중...</div>`;
+    modal.classList.remove("hidden");
+    try {
+      const res = await apiFetch(`/api/my-history?name=${encodeURIComponent(uName)}&limit=15`);
+      const aud = res.audits || [];
+      const pur = res.purchases || [];
+      const audHtml = aud.length
+        ? aud
+            .map(
+              (a) => `<div class="history-row">
+                <div><b>[${esc(a.대상층)}] ${esc(a.품목명)}</b> · 마감 ${esc(a.금일마감수량)} (사용 ${esc(a.금일사용량)})</div>
+                <div style="font-size:11px;color:#64748B;">${esc(a.실사일자)} ${esc(a.실사시각)} · ${esc(a.비고 || "")}</div>
+              </div>`
+            )
+            .join("")
+        : `<div style="color:#64748B;font-size:11px;">최근 마감실사 제출 내역이 없습니다.</div>`;
+      const purHtml = pur.length
+        ? pur
+            .map(
+              (p) => `<div class="history-row" style="border-left-color:#2563EB;">
+                <div><b>${esc(p.품목명)}</b> (${esc(p.요청수량)}${esc(p.요청단위)}) · <span class="badge badge-progress">${esc(p.상태)}</span></div>
+                <div style="font-size:11px;color:#64748B;">${esc(p.요청일시)} · ${esc(p.필요층_위치)} · ${esc(p.요청사유 || "")}</div>
+              </div>`
+            )
+            .join("")
+        : `<div style="color:#64748B;font-size:11px;">최근 구매요청 내역이 없습니다.</div>`;
+      body.innerHTML = `
+        <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">
+          <b>👤 ${esc(uName)}님 최근 기록</b>
+          <button type="button" id="btnJumpMyFaults" class="btn-secondary" style="min-height:28px;padding:0 8px;font-size:11px;">🔧 내 고장신고 보기</button>
+        </div>
+        <div style="font-weight:800;margin:6px 0 4px;">📋 마감실사 (${aud.length}건)</div>
+        ${audHtml}
+        <div style="font-weight:800;margin:10px 0 4px;">🛒 구매요청 (${pur.length}건)</div>
+        ${purHtml}`;
+      const jmp = $("btnJumpMyFaults");
+      if (jmp) {
+        jmp.addEventListener("click", () => {
+          modal.classList.add("hidden");
+          $("chkOnlyMyTickets").checked = true;
+          if (!isValidRealName($("faultReporter").value)) $("faultReporter").value = uName;
+          switchTab("fault");
+          switchFaultSub("list");
+        });
+      }
+    } catch (err) {
+      body.innerHTML = `<div style="color:#DC2626;font-weight:700;">❌ 조회 실패: ${esc(err.message)}</div>`;
+    }
+  }
+
   function renderAll() {
     renderAuditSection();
     renderFaultTiles();
     renderTicketsList();
     renderStockTab();
+    renderAllQuickNameBars();
   }
 
   // ---------------------------------------------------------------------------
@@ -1246,6 +1618,11 @@
       if (e.target === $("photoModal")) $("photoModal").classList.add("hidden");
     });
 
+    if ($("btnMyHistory")) $("btnMyHistory").addEventListener("click", openMyHistoryModal);
+    if ($("btnMyHistoryClose")) $("btnMyHistoryClose").addEventListener("click", () => $("myHistoryModal").classList.add("hidden"));
+    if ($("btnFlushOffline")) $("btnFlushOffline").addEventListener("click", () => flushOfflineQueue(true));
+    window.addEventListener("online", () => flushOfflineQueue(false));
+
     // URL token or 30-day stored auth check
     const params = new URLSearchParams(window.location.search);
     const urlToken = (params.get("token") || "").trim();
@@ -1270,6 +1647,10 @@
     }
 
     await loadBootstrap(urlToken);
+    await refreshOfflineBanner();
+    if (navigator.onLine) {
+      flushOfflineQueue(false);
+    }
 
     const handledByQuery = applyQrQueryParams(state.qrZones);
     if (!handledByQuery) {

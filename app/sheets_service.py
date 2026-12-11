@@ -518,10 +518,12 @@ def load_config_map() -> Dict[str, str]:
 
 def get_expected_auth_cfg() -> Tuple[str, str]:
     cfg = load_config_map()
+    cfg_pin = str(cfg.get("assistant_pin") or "").strip()
+    cfg_tok = str(cfg.get("assistant_token") or "").strip()
     env_pin = os.getenv("STAFF_PIN", "").strip() or os.getenv("RSDC_ASSISTANT_PIN", "").strip()
     env_tok = os.getenv("STAFF_TOKEN", "").strip() or os.getenv("RSDC_ASSISTANT_TOKEN", "").strip()
-    pin = env_pin or str(cfg.get("assistant_pin") or "2026").strip()
-    tok = env_tok or str(cfg.get("assistant_token") or hashlib.sha256(b"rsdc_inven_2026").hexdigest()[:16]).strip()
+    pin = cfg_pin or env_pin or "2026"
+    tok = cfg_tok or env_tok or hashlib.sha256(b"rsdc_inven_2026").hexdigest()[:16]
     return pin, tok
 
 
@@ -589,7 +591,10 @@ def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: 
         try:
             drive = bundle["drive"]
             meta: Dict[str, Any] = {"name": out_name}
-            folder_id = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+            folder_id = (
+                os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+                or str(load_config_map().get("google_drive_folder_id") or "").strip()
+            )
             if folder_id:
                 meta["parents"] = [folder_id]
             media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype=mime_type, resumable=False)
@@ -698,15 +703,36 @@ def search_master_stock_matches(query_text: str, master_df: pd.DataFrame) -> Lis
     return results
 
 
-def _link_bidet_or_copier_if_matched(ticket_id: str, floor: str, loc: str, equip: str, desc: str, reporter: str) -> str:
-    joined = f"{equip} {desc}"
+def _link_bidet_or_copier_if_matched(
+    ticket_id: str,
+    floor: str,
+    loc: str,
+    equip: str,
+    desc: str,
+    reporter: str,
+    equip_unit: str = "",
+) -> str:
+    joined = f"{equip} {equip_unit} {desc}"
+    unit_clean = (equip_unit or "").strip()
     if any(k in joined for k in ("비데", "노즐", "변기")):
         bundle = get_google_bundle()
         if bundle:
             try:
                 bm = read_ws_df(SHEET_BIDET_MASTER, ["기기번호", "설치구역", "층", "세부위치", "모델명", "사용상태", "비고"])
-                cand = bm[bm["층"].astype(str).str.contains(floor.replace("F", "").replace("층", ""), na=False)] if floor and not bm.empty else bm
-                dev = str(cand.iloc[0]["기기번호"]) if not cand.empty else "비데-01"
+                exact_cand = pd.DataFrame()
+                if unit_clean and not bm.empty and "기기번호" in bm.columns:
+                    col_s = bm["기기번호"].astype(str).str.strip()
+                    exact_cand = bm[col_s.str.lower() == unit_clean.lower()]
+                    if exact_cand.empty:
+                        exact_cand = bm[col_s.str.contains(re.escape(unit_clean), case=False, na=False)]
+                if not exact_cand.empty:
+                    dev = str(exact_cand.iloc[0]["기기번호"])
+                else:
+                    cand = bm[bm["층"].astype(str).str.contains(floor.replace("F", "").replace("층", ""), na=False)] if floor and not bm.empty else bm
+                    if unit_clean:
+                        dev = unit_clean
+                    else:
+                        dev = str(cand.iloc[0]["기기번호"]) if not cand.empty else "비데-01"
                 bh_cols = ["이력ID", "기기번호", "층", "위치", "점검일", "고장증상", "조치내용", "유무상구분", "예상_확정수리비", "수리완료여부", "비고", "등록일시"]
                 append_ws_row(
                     SHEET_BIDET_HISTORY,
@@ -721,7 +747,7 @@ def _link_bidet_or_copier_if_matched(ticket_id: str, floor: str, loc: str, equip
                         "유무상구분": "유상",
                         "예상_확정수리비": 0,
                         "수리완료여부": "미완료",
-                        "비고": f"신고자:{reporter}",
+                        "비고": f"신고자:{reporter}" + (f" | 세부기기:{unit_clean}" if unit_clean else ""),
                         "등록일시": get_kst_now(),
                     },
                     columns=bh_cols,
@@ -729,9 +755,9 @@ def _link_bidet_or_copier_if_matched(ticket_id: str, floor: str, loc: str, equip
                 return f"02_assets 비데({dev}) 자동 연계됨"
             except Exception:
                 pass
-        return "02_assets 비데(82대) 점검이력 태깅됨"
+        return f"02_assets 비데({unit_clean or '82대'}) 점검이력 태깅됨"
     if any(k in joined for k in ("복합기", "프린터", "토너", "용지걸림")):
-        return "02_assets 고속복합기(13대) 장애 태깅됨"
+        return f"02_assets 고속복합기({unit_clean or '13대'}) 장애 태깅됨"
     return ""
 
 
@@ -869,6 +895,17 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
                 "바자관_재고": to_int(mr.get("바자관_재고"), 0),
             })
 
+    staff_names: List[str] = []
+    if include_private:
+        cfg_map = load_config_map()
+        raw_staff = str(cfg_map.get("quick_staff_names") or "").strip()
+        seen_names = set()
+        for nm_tok in re.split(r"[,;\n|/]+", raw_staff):
+            clean_nm = nm_tok.strip()
+            if len(clean_nm) >= 2 and clean_nm not in seen_names:
+                seen_names.add(clean_nm)
+                staff_names.append(clean_nm)
+
     tickets_out = format_tickets_list(tickets_df)
     return {
         "today": today_s,
@@ -880,6 +917,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
         "submitted_floors": submitted_floors,
         "stock_items": stock_items,
         "tickets": tickets_out,
+        "staff_names": staff_names,
     }
 
 
@@ -929,7 +967,7 @@ def submit_daily_audit_payload(
     auditor = (auditor_name or "").strip() or "마감조교"
 
     cur_a = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
-    cur_m = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS))
+    cur_m = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS)).astype(object)
 
     clean_floors = [f for f in (target_floors or []) if f in FLOOR_COLUMNS]
     if not clean_floors:
@@ -946,6 +984,10 @@ def submit_daily_audit_payload(
     new_rows: List[Dict[str, Any]] = []
     summary_used: List[str] = []
     abnormal_msgs: List[str] = []
+    transfer_msgs: List[str] = []
+    transfer_ledger_rows: List[Dict[str, Any]] = []
+    transfer_adds: Dict[Tuple[str, str], int] = {}
+    modified_pairs = set()
 
     for e in entries:
         fl = str(e.get("floor", "")).strip()
@@ -962,20 +1004,72 @@ def submit_daily_audit_payload(
         in_q = max(0, to_int(e.get("금일입고량"), 0))
         safe_std = max(0, to_int(e.get("안전재고_기준"), 5))
         reason_tag = str(e.get("급감_사유") or "").strip()
+        dst_fl = str(e.get("transfer_to_floor") or "").strip()
+        tr_qty = max(0, to_int(e.get("transfer_qty"), 0))
 
         close_q = compose_total_pieces(b_val, p_val, pack_q, mode=mode)
         used_q = (prev_q + in_q) - close_q
+        if close_q != prev_q or in_q != 0:
+            modified_pairs.add((fl, nm))
         p_box, p_pcs = decompose_pieces(prev_q, pack_q)
 
-        is_abn = used_q >= max(5, int(prev_q * 0.45)) and prev_q > 0
-        abn_txt = f"🚨 이상감소({used_q:+d}{piece_u})" if is_abn else "정상"
+        valid_transfer = dst_fl in FLOOR_COLUMNS and dst_fl != fl and tr_qty > 0
+        net_drop = used_q - (tr_qty if valid_transfer else 0)
+        is_abn = net_drop >= max(5, int(prev_q * 0.45)) and prev_q > 0
+        if valid_transfer and not is_abn:
+            abn_txt = f"층간이동({fl}→{dst_fl} {tr_qty}{piece_u})"
+        else:
+            abn_txt = f"🚨 이상감소({used_q:+d}{piece_u})" if is_abn else "정상"
         if is_abn:
             suffix = f" [{reason_tag}]" if reason_tag else ""
             abnormal_msgs.append(f"{fl} {nm} (사용 {used_q}{piece_u}){suffix}")
-        if used_q != 0:
+        if used_q != 0 or valid_transfer:
+            tr_note = f" [타층이동: {fl}→{dst_fl} {tr_qty}{piece_u}]" if valid_transfer else ""
             summary_used.append(
-                f"- [{fl}] {nm}: `{used_q:+d}{piece_u}` (금일 {format_stock_text(close_q, pack_q, box_u, piece_u, mode)})"
+                f"- [{fl}] {nm}: `{used_q:+d}{piece_u}` (금일 {format_stock_text(close_q, pack_q, box_u, piece_u, mode)}){tr_note}"
             )
+
+        if valid_transfer:
+            transfer_adds[(dst_fl, nm)] = transfer_adds.get((dst_fl, nm), 0) + tr_qty
+            transfer_msgs.append(f"{nm}: {fl} → {dst_fl} ({tr_qty}{piece_u})")
+            item_id_val = str(e.get("품목ID") or (cur_m.at[master_lookup[nm], "품목ID"] if nm in master_lookup else ""))
+            tr_ts = f"{today_s} {time_s}"
+            transfer_ledger_rows.extend([
+                {
+                    "원장ID": f"TR_OUT_{now_dt.strftime('%Y%m%d_%H%M')}_{uuid.uuid4().hex[:4].upper()}",
+                    "거래일시": tr_ts,
+                    "구분": "층간출고",
+                    "품목ID": item_id_val,
+                    "품목명": nm,
+                    "수량변동": -tr_qty,
+                    "단위": piece_u,
+                    "대상층": fl,
+                    "보관장소": f"{fl} → {dst_fl}",
+                    "단가": 0,
+                    "총액": 0,
+                    "구매처": "원내 층간이동",
+                    "담당자": auditor,
+                    "비고": f"마감실사 타층이동 ({fl}→{dst_fl})",
+                    "증빙파일": "",
+                },
+                {
+                    "원장ID": f"TR_IN_{now_dt.strftime('%Y%m%d_%H%M')}_{uuid.uuid4().hex[:4].upper()}",
+                    "거래일시": tr_ts,
+                    "구분": "층간입고",
+                    "품목ID": item_id_val,
+                    "품목명": nm,
+                    "수량변동": tr_qty,
+                    "단위": piece_u,
+                    "대상층": dst_fl,
+                    "보관장소": f"{fl} → {dst_fl}",
+                    "단가": 0,
+                    "총액": 0,
+                    "구매처": "원내 층간이동",
+                    "담당자": auditor,
+                    "비고": f"마감실사 타층이동 수령 ({fl}→{dst_fl})",
+                    "증빙파일": "",
+                },
+            ])
 
         if nm in master_lookup:
             idx_m = master_lookup[nm]
@@ -991,6 +1085,8 @@ def submit_daily_audit_payload(
         note_parts = ["현장정수실사"]
         if reason_tag:
             note_parts.append(f"급감사유:{reason_tag}")
+        if valid_transfer:
+            note_parts.append(f"타층이동:{fl}→{dst_fl}({tr_qty}{piece_u})")
         new_rows.append({
             "실사ID": f"AUD_{now_dt.strftime('%Y%m%d_%H%M')}_{uuid.uuid4().hex[:4].upper()}",
             "실사일자": today_s,
@@ -1016,6 +1112,26 @@ def submit_daily_audit_payload(
     if not new_rows:
         return {"ok": False, "message": "제출할 실사 품목이 없습니다.", "count": 0}
 
+    for (dst_fl, nm), add_q in transfer_adds.items():
+        if (dst_fl, nm) in modified_pairs or nm not in master_lookup:
+            continue
+        idx_m = master_lookup[nm]
+        dst_col = FLOOR_LABEL_TO_COL[dst_fl]
+        cur_m.at[idx_m, dst_col] = max(0, to_int(cur_m.at[idx_m, dst_col], 0)) + add_q
+        pack_q = max(1, to_int(cur_m.at[idx_m, "박스당_입수량"], 1))
+        tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in FLOOR_COLUMNS)
+        tb, tr = decompose_pieces(tot_q, pack_q)
+        cur_m.at[idx_m, "현재고_박스"] = tb
+        cur_m.at[idx_m, "현재고_잔여낱개"] = tr
+        cur_m.at[idx_m, "현재고_총낱개환산"] = tot_q
+        cur_m.at[idx_m, "현재고_합계"] = tot_q
+        cur_m.at[idx_m, "수정일시"] = f"{today_s} {time_s}"
+
+    if transfer_ledger_rows:
+        cur_l = read_ws_df(SHEET_LEDGER, LEDGER_COLUMNS)
+        merged_l = pd.concat([cur_l, pd.DataFrame(transfer_ledger_rows)], ignore_index=True) if not cur_l.empty else pd.DataFrame(transfer_ledger_rows)
+        overwrite_ws_df(SHEET_LEDGER, merged_l, LEDGER_COLUMNS)
+
     merged_a = pd.concat([cur_a, pd.DataFrame(new_rows)], ignore_index=True) if not cur_a.empty else pd.DataFrame(new_rows)
     ok_a, msg_a = overwrite_ws_df(SHEET_AUDIT, merged_a, AUDIT_COLUMNS)
     ok_m, msg_m = overwrite_ws_df(SHEET_MASTER, cur_m, MASTER_COLUMNS)
@@ -1030,6 +1146,7 @@ def submit_daily_audit_payload(
     dooray_body = (
         f"- **실사자 / 대상층:** `{auditor}` / `{floors_label}` ({today_s} {time_s})\n"
         f"- **금일 주요 사용량:**\n" + ("\n".join(summary_used[:10]) or "- 전일 대비 변동 없음") + "\n"
+        + (f"- **🔄 층간 이동 내역:** {', '.join(transfer_msgs)}\n" if transfer_msgs else "")
         + (f"- **⚠️ 이상 급감:** {', '.join(abnormal_msgs)}\n" if abnormal_msgs else "")
         + "- **🚨 안전재고 미만 발주 필요 품목 목록:**\n" + "\n".join(low_lines[:8])
     )
@@ -1042,7 +1159,65 @@ def submit_daily_audit_payload(
         "ok": ok_a and ok_m,
         "count": len(new_rows),
         "floors": clean_floors,
+        "transfers": transfer_msgs,
         "dooray_sent": ok_d,
         "dooray_msg": msg_d,
-        "message": f"{floors_label} 마감실사 {len(new_rows)}건 제출 완료 ({msg_a})",
+        "message": f"{floors_label} 마감실사 {len(new_rows)}건 제출 완료 ({msg_a})" + (f" · 층간이동 {len(transfer_msgs)}건 반영" if transfer_msgs else ""),
+    }
+
+
+def get_my_submission_history(user_name: str, limit: int = 20) -> Dict[str, Any]:
+    clean_u = re.sub(r"\s+", "", (user_name or "").strip()).lower()
+    if len(clean_u) < 2:
+        return {"ok": False, "user_name": user_name, "audits": [], "purchases": []}
+
+    audit_df = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
+    req_df = read_ws_df(SHEET_PURCHASE_REQUESTS, PURCHASE_REQUEST_COLUMNS)
+
+    audits_out: List[Dict[str, Any]] = []
+    if not audit_df.empty:
+        aud_matched = audit_df[
+            audit_df["실사자"].astype(str).apply(lambda s: clean_u in re.sub(r"\s+", "", s).lower())
+        ].copy()
+        if not aud_matched.empty:
+            aud_matched["_sort_ts"] = aud_matched["실사일자"].astype(str) + " " + aud_matched["실사시각"].astype(str)
+            aud_matched = aud_matched.sort_values("_sort_ts", ascending=False)
+            for _, ar in aud_matched.head(limit).iterrows():
+                audits_out.append({
+                    "실사ID": str(ar.get("실사ID", "")),
+                    "실사일자": str(ar.get("실사일자", "")),
+                    "실사시각": str(ar.get("실사시각", "")),
+                    "대상층": str(ar.get("대상층", "")),
+                    "품목명": str(ar.get("품목명", "")),
+                    "금일마감수량": to_int(ar.get("금일마감수량"), 0),
+                    "금일사용량": to_int(ar.get("금일사용량"), 0),
+                    "이상로스여부": str(ar.get("이상로스여부", "")),
+                    "비고": str(ar.get("비고", "")),
+                })
+
+    purchases_out: List[Dict[str, Any]] = []
+    if not req_df.empty:
+        req_matched = req_df[
+            req_df["요청자"].astype(str).apply(lambda s: clean_u in re.sub(r"\s+", "", s).lower())
+        ].copy()
+        if not req_matched.empty:
+            req_matched = req_matched.sort_values("요청일시", ascending=False)
+            for _, pr in req_matched.head(limit).iterrows():
+                purchases_out.append({
+                    "요청ID": str(pr.get("요청ID", "")),
+                    "요청일시": str(pr.get("요청일시", "")),
+                    "필요층_위치": str(pr.get("필요층_위치", "")),
+                    "품목명": str(pr.get("품목명", "")),
+                    "요청수량": to_int(pr.get("요청수량"), 0),
+                    "요청단위": str(pr.get("요청단위", "")),
+                    "긴급도": str(pr.get("긴급도", "")),
+                    "상태": str(pr.get("상태", "접수완료")),
+                    "요청사유": str(pr.get("요청사유", "")),
+                })
+
+    return {
+        "ok": True,
+        "user_name": user_name.strip(),
+        "audits": audits_out,
+        "purchases": purchases_out,
     }
