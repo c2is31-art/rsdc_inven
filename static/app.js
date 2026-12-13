@@ -1500,7 +1500,7 @@
   }
 
   async function openParkingReqModal(keepMsg = false) {
-    const uName = ($("auditorNameInput").value || state.userName || "").trim();
+    const uName = (state.userName || $("buyRequesterInput")?.value || $("auditorNameInput")?.value || "").trim();
     const modal = $("parkingReqModal");
     const curBox = $("parkingCurrentBox");
     const msgEl = $("parkingReqMsg");
@@ -1540,7 +1540,7 @@
   }
 
   async function submitParkingRequest() {
-    const uName = ($("auditorNameInput").value || state.userName || "").trim();
+    const uName = (state.userName || $("buyRequesterInput")?.value || $("auditorNameInput")?.value || "").trim();
     const newPlate = ($("parkingNewPlate")?.value || "").replace(/\s+/g, "");
     const oldLast4 = ($("parkingOldLast4")?.value || "").replace(/\D/g, "");
     const needsLast4 = $("parkingOldLast4Wrap") && !$("parkingOldLast4Wrap").classList.contains("hidden");

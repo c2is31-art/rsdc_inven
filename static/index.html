@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.5.2 · 2026-12-13 13:50 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.5.3 · 2026-12-13 16:30 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -48,7 +48,6 @@
         <div class="progress-head">
           <span id="auditProgressText">전체 진행률: 0 / 0 품목 확인 완료</span>
           <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" id="btnParkingReq" class="btn-history-mini hidden">🚗 차량변경</button>
             <button type="button" id="btnMyHistory" class="btn-history-mini hidden">📜 내 이력</button>
             <span id="auditDraftBadge" style="font-size:11px;color:#64748B;">자동 임시저장</span>
           </div>
@@ -66,6 +65,10 @@
 
     <!-- TAB 2: 구매요청 -->
     <section id="tab-purchase" class="tab-panel hidden">
+      <div class="card" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span style="font-size:12px;font-weight:800;color:#0F172A;">🛒 소모품 구매요청 · 차량변경</span>
+        <button type="button" id="btnParkingReq" class="btn-history-mini hidden">🚗 정기주차 차량변경</button>
+      </div>
       <div class="card">
         <label class="field-label" for="buyUrl">🔗 쇼핑몰 링크 (쿠팡 · 네이버 등)</label>
         <input id="buyUrl" type="url" class="text-input" placeholder="상품 링크를 붙여넣으세요" />
