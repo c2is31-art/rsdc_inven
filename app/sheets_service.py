@@ -104,7 +104,7 @@ URGENCY_OPTIONS: List[str] = [
 ]
 
 MASTER_COLUMNS: List[str] = [
-    "품목ID", "카테고리", "품목명", "단위", "보관장소",
+    "품목ID", "카테고리", "품목명", "단위", "보관장소", "세부보관위치", "선반_대표분류",
     "실사_입력단위", "박스_단위명", "낱개_단위명", "박스당_입수량",
     "현재고_박스", "현재고_잔여낱개", "현재고_총낱개환산", "현재고_합계",
     "2F_재고", "6F_재고", "7F_재고", "바자관_재고",
@@ -701,6 +701,8 @@ def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
         out.at[i, "박스당_입수량"] = pq
         loc = str(r.get("보관장소") or "").strip() or DEFAULT_STORAGE_LOCATION
         out.at[i, "보관장소"] = loc
+        out.at[i, "세부보관위치"] = str(r.get("세부보관위치") or "").strip()
+        out.at[i, "선반_대표분류"] = str(r.get("선반_대표분류") or "").strip()
         tot = to_int(r.get("현재고_총낱개환산"), -1)
         if tot < 0:
             tot = to_int(r.get("현재고_합계"), 0)
@@ -714,6 +716,14 @@ def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
         out.at[i, "실사_대상층"] = str(r.get("실사_대상층") or "").strip() or ",".join(FLOOR_COLUMNS)
         out.at[i, "안전재고_기준"] = max(0, to_int(r.get("안전재고_기준"), 5))
     return out[MASTER_COLUMNS].copy()
+
+
+def _format_storage_with_rack(base_loc: Any, detail_loc: Any) -> str:
+    b = str(base_loc or "").strip() or DEFAULT_STORAGE_LOCATION
+    d = str(detail_loc or "").strip()
+    if not d or d == "미지정" or d in b:
+        return b
+    return f"{b} ({d})"
 
 
 def search_master_stock_matches(query_text: str, master_df: pd.DataFrame) -> List[Dict[str, Any]]:
@@ -753,7 +763,7 @@ def search_master_stock_matches(query_text: str, master_df: pd.DataFrame) -> Lis
             "score": score,
             "품목ID": str(r.get("품목ID", "")),
             "품목명": nm,
-            "보관장소": str(r.get("보관장소") or DEFAULT_STORAGE_LOCATION).strip() or DEFAULT_STORAGE_LOCATION,
+            "보관장소": _format_storage_with_rack(r.get("보관장소"), r.get("세부보관위치")),
             "실사_입력단위": mode,
             "박스_단위명": box_u,
             "낱개_단위명": piece_u,
@@ -881,7 +891,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
             box_u = str(mr.get("박스_단위명") or "박스")
             piece_u = str(mr.get("낱개_단위명") or "개")
             safe_std = to_int(mr.get("안전재고_기준"), 5)
-            loc_str = str(mr.get("보관장소") or DEFAULT_STORAGE_LOCATION)
+            loc_str = _format_storage_with_rack(mr.get("보관장소"), mr.get("세부보관위치"))
             guide = str(mr.get("단위안내") or "").strip()
             raw_targets = [x.strip() for x in re.split(r"[,/|\s]+", str(mr.get("실사_대상층") or "")) if x.strip() in FLOOR_COLUMNS]
             target_floors = raw_targets or list(FLOOR_COLUMNS)
@@ -948,7 +958,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
                 "품목ID": str(mr.get("품목ID", "")),
                 "카테고리": str(mr.get("카테고리", "")),
                 "품목명": str(mr.get("품목명", "")),
-                "보관장소": str(mr.get("보관장소") or DEFAULT_STORAGE_LOCATION),
+                "보관장소": _format_storage_with_rack(mr.get("보관장소"), mr.get("세부보관위치")),
                 "실사_입력단위": mode,
                 "박스_단위명": box_u,
                 "낱개_단위명": piece_u,

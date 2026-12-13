@@ -1289,7 +1289,12 @@
 
     const kw = ($("stockSearchInput").value || "").trim().toLowerCase();
     const filtered = state.stockItems.filter((it) => {
-      if (kw && !String(it.품목명).toLowerCase().includes(kw) && !String(it.보관장소).toLowerCase().includes(kw)) {
+      if (
+        kw &&
+        !String(it.품목명).toLowerCase().includes(kw) &&
+        !String(it.보관장소).toLowerCase().includes(kw) &&
+        !String(it.품목ID || "").toLowerCase().includes(kw)
+      ) {
         return false;
       }
       if (state.activeStockFloor !== "전체") {
@@ -1318,6 +1323,9 @@
             </div>
             <div style="font-size:13px;font-weight:800;color:#1D4ED8;margin-top:3px;">${esc(floorVal)}</div>
             <div style="font-size:11px;color:#64748B;margin-top:2px;">보관장소: ${esc(it.보관장소)} · 카테고리: ${esc(it.카테고리 || "일반")}</div>
+            <div style="margin-top:6px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn-outline btn-xs" onclick="window.__rsdcQuickPurchaseFromStock && window.__rsdcQuickPurchaseFromStock('${esc(it.품목명)}')">🛒 이 품목 구매요청</button>
+            </div>
           </div>`;
       })
       .join("");
@@ -1382,12 +1390,42 @@
       recordRecentName(uName);
       $("authModal").classList.add("hidden");
       await loadBootstrap();
-      switchTab(state.pendingProtectedTab || "audit");
+      if (state.pendingQrItem) {
+        applyPendingQrItem();
+      } else {
+        switchTab(state.pendingProtectedTab || "audit");
+      }
       state.pendingProtectedTab = null;
       showToast(`✅ ${uName}님 인증 완료 (30일 유지)`);
     } catch (err) {
       $("authErrorMsg").textContent = err.message;
     }
+  }
+
+  window.__rsdcQuickPurchaseFromStock = function (itemName) {
+    if ($("buyItemName")) {
+      $("buyItemName").value = itemName || "";
+    }
+    switchTab("purchase");
+    scheduleStockMatchLookup(itemName || "");
+  };
+
+  function applyPendingQrItem() {
+    const qItem = (state.pendingQrItem || "").trim();
+    if (!qItem) return false;
+    state.pendingQrItem = "";
+    const hit = (state.stockItems || []).find(
+      (it) =>
+        String(it.품목ID || "").toLowerCase() === qItem.toLowerCase() ||
+        String(it.품목명 || "").toLowerCase() === qItem.toLowerCase()
+    );
+    const searchVal = hit ? hit.품목명 : qItem;
+    if ($("stockSearchInput")) $("stockSearchInput").value = searchVal;
+    state.activeStockFloor = "전체";
+    switchTab("stock");
+    renderStockTab();
+    showToast(`📦 바구니 QR 품목 연결: ${searchVal}`);
+    return true;
   }
 
   function applyQrQueryParams(qrCatalog) {
@@ -1396,6 +1434,16 @@
     const unit = (params.get("unit") || "").trim();
     const qr = (params.get("qr") || "").trim();
     const tabParam = (params.get("tab") || "").trim();
+    const itemParam = (params.get("item") || "").trim();
+
+    if (itemParam) {
+      state.pendingQrItem = itemParam;
+      if (state.authenticated) {
+        return applyPendingQrItem();
+      }
+      switchTab("stock");
+      return true;
+    }
 
     if (zone || unit || qr === "1") {
       const legacyWcMap = {
