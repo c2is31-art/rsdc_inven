@@ -39,6 +39,7 @@ from app.sheets_service import (
     _link_bidet_or_copier_if_matched,
     append_ws_row,
     build_bootstrap_payload,
+    check_and_send_audit_reminder_cloud,
     format_tickets_list,
     get_expected_auth_cfg,
     get_kst_now,
@@ -59,10 +60,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.5.1"
-APP_UPDATED_AT = "2026-12-11 23:25 KST"
+APP_VERSION = "v4.5.2"
+APP_UPDATED_AT = "2026-12-13 13:50 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.1")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.2")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -164,6 +165,19 @@ def health_check():
         "updated_at": APP_UPDATED_AT,
         "timestamp": get_kst_now(),
     }
+
+
+@app.api_route("/api/cron/audit-reminder", methods=["GET", "POST"])
+def cron_audit_reminder(
+    request: Request,
+    force: bool = Query(default=False),
+    token: str = Query(default=""),
+):
+    if force:
+        hdr_tok = request.headers.get("X-RSDC-Auth", "")
+        if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+            raise HTTPException(status_code=401, detail="강제 리마인더 실행은 직원 인증이 필요합니다.")
+    return check_and_send_audit_reminder_cloud(force_check=force)
 
 
 @app.get("/")

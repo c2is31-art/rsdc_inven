@@ -1,0 +1,21 @@
+name: Daily Closing Audit 08:00 KST Reminder
+
+on:
+  schedule:
+    # 23:00 UTC == 08:00 KST (매일 오전 8시 정각 전일 22:30 미제출 점검)
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+
+jobs:
+  audit-reminder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger QuickCheck 08:00 KST Audit Reminder Endpoint
+        run: |
+          MOBILE_URL="${{ secrets.MOBILE_APP_URL }}"
+          if [ -z "$MOBILE_URL" ]; then
+            MOBILE_URL="https://rsdc-inven-mobile.onrender.com"
+          fi
+          TARGET_URL="${MOBILE_URL%/}/api/cron/audit-reminder"
+          echo "Calling $TARGET_URL"
+          curl -fsSL --max-time 70 --retry 2 --retry-delay 5 "$TARGET_URL" || echo "Audit reminder call attempted"

@@ -548,10 +548,40 @@ def load_config_map() -> Dict[str, str]:
             if k and v:
                 out[k] = v
     ops_s = load_ops_field_settings()
-    for k in ("assistant_pin", "assistant_token", "weekday_deadline", "weekend_deadline"):
-        if ops_s.get(k) and k not in out:
-            out[k] = str(ops_s[k]).strip()
+    for k in (
+        "assistant_pin",
+        "assistant_token",
+        "weekday_deadline",
+        "weekend_deadline",
+        "reminder_send_time",
+        "auto_reminder_enabled",
+        "last_reminder_target_date",
+    ):
+        if k in ops_s and ops_s[k] != "" and k not in out:
+            val_s = "true" if ops_s[k] is True else ("false" if ops_s[k] is False else str(ops_s[k]).strip())
+            if val_s:
+                out[k] = val_s
     return out
+
+
+def upsert_config_map_entries(updates: Dict[str, str]) -> Tuple[bool, str]:
+    """Google Sheets `config` 탭의 특정 설정 키만 안전하게 갱신(타 행 보존)합니다."""
+    if not updates:
+        return True, "변경 없음"
+    clean_upd = {str(k).strip(): str(v).strip() for k, v in updates.items() if str(k).strip()}
+    try:
+        cfg_df = read_ws_df(SHEET_CONFIG, ["카테고리", "항목값"])
+        rows = [
+            {"카테고리": str(r.get("카테고리", "")).strip(), "항목값": str(r.get("항목값", "")).strip()}
+            for _, r in cfg_df.iterrows()
+            if str(r.get("카테고리", "")).strip() and str(r.get("카테고리", "")).strip() not in clean_upd
+        ]
+        for k, v in clean_upd.items():
+            rows.append({"카테고리": k, "항목값": v})
+        merged_df = pd.DataFrame(rows, columns=["카테고리", "항목값"])
+        return overwrite_ws_df(SHEET_CONFIG, merged_df, ["카테고리", "항목값"])
+    except Exception as exc:
+        return False, f"config 시트 갱신 실패: {exc}"
 
 
 def get_expected_auth_cfg() -> Tuple[str, str]:
@@ -1182,8 +1212,17 @@ def submit_daily_audit_payload(
     ] or ["- 안전재고 미만 품목 없음"]
 
     floors_label = ", ".join(clean_floors)
+    cfg_dl = load_config_map()
+    dl_str = str(cfg_dl.get("weekend_deadline" if now_dt.weekday() >= 5 else "weekday_deadline") or "22:30").strip()
+    try:
+        dl_h, dl_m = [int(x) for x in dl_str.split(":")[:2]]
+    except Exception:
+        dl_h, dl_m = 22, 30
+    on_time = (now_dt.hour, now_dt.minute) <= (dl_h, dl_m)
+    dl_badge = f"✅ 마감기한({dl_str}) 내 정상 제출" if on_time else f"⏰ 마감기한({dl_str}) 경과 후 제출"
+
     dooray_body = (
-        f"- **실사자 / 대상층:** `{auditor}` / `{floors_label}` ({today_s} {time_s})\n"
+        f"- **실사자 / 대상층:** `{auditor}` / `{floors_label}` ({today_s} {time_s} · {dl_badge})\n"
         f"- **금일 주요 사용량:**\n" + ("\n".join(summary_used[:10]) or "- 전일 대비 변동 없음") + "\n"
         + (f"- **🔄 층간 이동 내역:** {', '.join(transfer_msgs)}\n" if transfer_msgs else "")
         + (f"- **⚠️ 이상 급감:** {', '.join(abnormal_msgs)}\n" if abnormal_msgs else "")
@@ -1381,3 +1420,102 @@ def submit_parking_change_request(
     )
     send_dooray_message("🚗 정기주차 차량변경 요청 (퀵체크)", msg_txt, color="#0F766E")
     return ok_w, rid, msg_w
+
+
+def _parse_hhmm_tuple(raw: str, fallback: Tuple[int, int]) -> Tuple[int, int]:
+    try:
+        ps = str(raw or "").strip().split(":")
+        return int(ps[0]), int(ps[1])
+    except Exception:
+        return fallback
+
+
+def check_and_send_audit_reminder_cloud(
+    force_check: bool = False,
+    now_override: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    클라우드 엔드포인트(`/api/cron/audit-reminder`)용 익일 오전(08:00 KST) 미제출 리마인더 검사기.
+    전일 22:30까지 마감실사 미제출 시 두레이로 발송하고 `config.last_reminder_target_date`로 중복을 방지합니다.
+    """
+    now_dt = now_override or kst_now()
+    today_s = now_dt.strftime("%Y-%m-%d")
+    yesterday_dt = now_dt.date() - timedelta(days=1)
+    yesterday_s = yesterday_dt.strftime("%Y-%m-%d")
+
+    cfg = load_config_map()
+    auto_raw = str(cfg.get("auto_reminder_enabled") or "true").strip().lower()
+    if not force_check and auto_raw not in ("true", "1", "y", "yes"):
+        return {"ok": False, "sent": False, "reason": "자동 리마인더 비활성화"}
+
+    send_time_str = str(cfg.get("reminder_send_time") or "08:00").strip()
+    rs_hm = _parse_hhmm_tuple(send_time_str, (8, 0))
+    if not force_check and (now_dt.hour, now_dt.minute) < rs_hm:
+        return {"ok": False, "sent": False, "reason": f"익일 오전 리마인드 시각({send_time_str}) 이전"}
+
+    last_target = str(cfg.get("last_reminder_target_date") or "").strip()
+    if not force_check and last_target == yesterday_s:
+        return {"ok": False, "sent": False, "reason": f"전일({yesterday_s}) 리마인더 기발송 완료"}
+
+    deadline_str = str(
+        (cfg.get("weekend_deadline") if yesterday_dt.weekday() >= 5 else cfg.get("weekday_deadline")) or "22:30"
+    ).strip()
+    dl_hm = _parse_hhmm_tuple(deadline_str, (22, 30))
+
+    master_df = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS))
+    req_floors: List[str] = []
+    if not master_df.empty:
+        seen_f = set()
+        for _, mr in master_df.iterrows():
+            if not bool(mr.get("조교_일일마감실사")):
+                continue
+            for fl_tok in re.split(r"[,/|\s]+", str(mr.get("실사_대상층") or "")):
+                fl_c = fl_tok.strip()
+                if fl_c in FLOOR_COLUMNS and fl_c not in seen_f:
+                    seen_f.add(fl_c)
+                    req_floors.append(fl_c)
+    if not req_floors:
+        req_floors = list(FLOOR_COLUMNS)
+
+    audit_df = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
+    y_rows = (
+        audit_df[audit_df["실사일자"].astype(str).str.strip() == yesterday_s]
+        if (not audit_df.empty and "실사일자" in audit_df.columns)
+        else pd.DataFrame()
+    )
+
+    on_time_floors: List[str] = []
+    late_floors: List[str] = []
+    if not y_rows.empty:
+        for fl in req_floors:
+            fl_sub = y_rows[y_rows["대상층"].astype(str).str.strip() == fl]
+            if fl_sub.empty:
+                continue
+            if any(_parse_hhmm_tuple(str(t), (23, 59)) <= dl_hm for t in fl_sub["실사시각"].tolist()):
+                on_time_floors.append(fl)
+            else:
+                late_floors.append(fl)
+
+    missing_floors = [fl for fl in req_floors if fl not in on_time_floors]
+    if not missing_floors:
+        return {"ok": True, "sent": False, "reason": f"전일({yesterday_s}) {deadline_str}까지 전 층 제출 완료"}
+
+    missing_label = f"전 층 ({', '.join(missing_floors)})" if (not on_time_floors and not late_floors) else ", ".join(missing_floors)
+    late_note = f"\n- {deadline_str} 이후 지연 제출 층: `{', '.join(late_floors)}`" if late_floors else ""
+    ontime_note = f"\n- 기한 내 정상 제출 층: `{', '.join(on_time_floors)}`" if on_time_floors else ""
+
+    ok_d, msg_d = send_dooray_message(
+        title=f"[미제출 리마인드] {yesterday_s} ({deadline_str} 마감) 일일 마감실사 미입력",
+        body=(
+            f"전일(`{yesterday_s}`) 마감 기준시각 `{deadline_str}`까지 일일 마감실사가 입력되지 않아 오전 자동 리마인드를 발송합니다.\n"
+            f"- **미입력 층 ({deadline_str} 기준):** `{missing_label}`"
+            f"{ontime_note}"
+            f"{late_note}\n"
+            f"- 확인 발송시각: `{now_dt.strftime('%Y-%m-%d %H:%M')} KST`\n"
+            "- 조교 및 담당자분께서는 현장 앱(`러셀대치 퀵체크` › 📋 마감실사) 확인 및 누락분 입력을 진행해 주세요."
+        ),
+        color="#F59E0B",
+    )
+    if ok_d:
+        upsert_config_map_entries({"last_reminder_target_date": yesterday_s, "last_reminder_date": today_s})
+    return {"ok": ok_d, "sent": ok_d, "target_date": yesterday_s, "missing_floors": missing_floors, "reason": msg_d}
