@@ -17,4 +17,4 @@ jobs:
           fi
           TARGET_URL="${MOBILE_URL%/}/api/health"
           echo "Pinging $TARGET_URL"
-          curl -fsSL --max-time 25 "$TARGET_URL" || echo "Health ping attempted (non-fatal if cold-booting)"
+          curl -fsSL --max-time 70 --retry 2 --retry-delay 5 "$TARGET_URL" || echo "Health ping attempted (non-fatal if cold-booting)"
