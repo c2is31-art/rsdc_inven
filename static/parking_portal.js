@@ -13,8 +13,11 @@
     loginMode: "visitor",
     forcedPathMode: "",
     visitorDigits: "",
+    visitorBusy: false,
+    instBusy: false,
     wakeLock: null,
     resetTimer: null,
+    keepAliveTimer: null,
     signageRoster: { subjects: [], by_subject: {}, instructors: [] },
   };
 
@@ -213,6 +216,7 @@
   }
 
   function handleKeypadPress(key) {
+    if (state.visitorBusy) return;
     $("visitorError").textContent = "";
     if (key === "clear") {
       state.visitorDigits = "";
@@ -258,10 +262,17 @@
   }
 
   async function handleVisitorLookup() {
+    if (state.visitorBusy) return;
     $("visitorError").textContent = "";
     if (state.visitorDigits.length !== 4) {
       $("visitorError").textContent = "차량번호 숫자 4자리를 모두 눌러 주세요.";
       return;
+    }
+    const lookupBtn = $("btnVisitorLookup");
+    state.visitorBusy = true;
+    if (lookupBtn) {
+      lookupBtn.disabled = true;
+      lookupBtn.textContent = "⏳ 차량 조회 중...";
     }
     try {
       const res = await apiJson("/api/parking-portal/lookup", {
@@ -355,6 +366,12 @@
         "주차 처리 중 오류가 발생했습니다.\n6층 데스크에 문의해주세요.",
         true
       );
+    } finally {
+      state.visitorBusy = false;
+      if (lookupBtn) {
+        lookupBtn.disabled = false;
+        lookupBtn.textContent = "🔍 차량번호 조회";
+      }
     }
   }
 
@@ -362,12 +379,19 @@
   // 강사 전용 화면 로직 (무한 전용)
   // ---------------------------------------------------------------------------
   async function handleInstructorLookup() {
+    if (state.instBusy) return;
     $("instError").textContent = "";
     const raw = ($("instPlateInput").value || "").trim();
     const digits = raw.replace(/\D/g, "");
     if (digits.length < 4) {
       $("instError").textContent = "차량번호 숫자 4자리 이상을 입력해 주세요.";
       return;
+    }
+    const instBtn = $("btnInstLookup");
+    state.instBusy = true;
+    if (instBtn) {
+      instBtn.disabled = true;
+      instBtn.textContent = "⏳ 조회 중...";
     }
     try {
       const res = await apiJson("/api/parking-portal/lookup", {
@@ -425,6 +449,12 @@
         return;
       }
       $("instError").textContent = err.message || "차량 조회 중 오류가 발생했습니다.";
+    } finally {
+      state.instBusy = false;
+      if (instBtn) {
+        instBtn.disabled = false;
+        instBtn.textContent = "🔍 조회";
+      }
     }
   }
 
@@ -520,6 +550,22 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 5분 주기 Keep-Alive 핑 (Render 슬립/콜드부트 방지)
+  // ---------------------------------------------------------------------------
+  function pingServerKeepAlive() {
+    fetch("/api/health", { method: "GET", cache: "no-store" }).catch(() => null);
+  }
+
+  function startKeepAlivePing() {
+    if (state.keepAliveTimer) {
+      clearInterval(state.keepAliveTimer);
+      state.keepAliveTimer = null;
+    }
+    pingServerKeepAlive();
+    state.keepAliveTimer = setInterval(pingServerKeepAlive, 5 * 60 * 1000);
+  }
+
+  // ---------------------------------------------------------------------------
   // 초기화
   // ---------------------------------------------------------------------------
   function init() {
@@ -600,14 +646,18 @@
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && state.role === "visitor_parking") {
-        requestWakeLock();
+      if (document.visibilityState === "visible") {
+        pingServerKeepAlive();
+        if (state.role === "visitor_parking") {
+          requestWakeLock();
+        }
       }
     });
     document.addEventListener("contextmenu", (e) => {
       if (state.role === "visitor_parking") e.preventDefault();
     });
 
+    startKeepAlivePing();
     renderScreen();
   }
 

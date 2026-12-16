@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any, Dict, Optional
 
 import requests
@@ -29,6 +30,75 @@ ADAPTER_CONFIG_PATH: Path = (
 )
 
 _POONGLIM_LOCK = threading.Lock()
+_POONGLIM_SESSION: Optional[requests.Session] = None
+_POONGLIM_SESSION_META: Dict[str, Any] = {"key": "", "logged_in_at": 0.0}
+_POONGLIM_SESSION_TTL_SEC = 600.0
+
+
+def _clear_poonglim_session_unlocked() -> None:
+    global _POONGLIM_SESSION
+    if _POONGLIM_SESSION is not None:
+        try:
+            _POONGLIM_SESSION.close()
+        except Exception:
+            pass
+    _POONGLIM_SESSION = None
+    _POONGLIM_SESSION_META["key"] = ""
+    _POONGLIM_SESSION_META["logged_in_at"] = 0.0
+
+
+def reset_poonglim_session() -> None:
+    with _POONGLIM_LOCK:
+        _clear_poonglim_session_unlocked()
+
+
+def _looks_like_login_expired(resp: requests.Response) -> bool:
+    if resp.status_code in (401, 403):
+        return True
+    txt_low = (resp.text or "").lower()
+    url_low = str(getattr(resp, "url", "") or "").lower()
+    has_pw_input = ('type="password"' in txt_low) or ("type='password'" in txt_low)
+    return bool(has_pw_input and ("login" in url_low or "login" in txt_low))
+
+
+def _get_authenticated_session(
+    cfg: Dict[str, Any],
+    creds: Dict[str, str],
+    timeout_s: int,
+    force_relogin: bool = False,
+) -> requests.Session:
+    """`_POONGLIM_LOCK`을 보유한 상태에서만 호출: 인증된 풍림 `requests.Session`을 재사용합니다."""
+    global _POONGLIM_SESSION
+    login_path = str(cfg.get("login_path") or "").strip()
+    sess_key = f"{creds['url']}|{login_path}|{creds['login_id']}"
+    now_ts = time.time()
+
+    if (
+        not force_relogin
+        and _POONGLIM_SESSION is not None
+        and _POONGLIM_SESSION_META.get("key") == sess_key
+        and (now_ts - float(_POONGLIM_SESSION_META.get("logged_in_at") or 0.0) < _POONGLIM_SESSION_TTL_SEC)
+    ):
+        return _POONGLIM_SESSION
+
+    _clear_poonglim_session_unlocked()
+    sess = requests.Session()
+    if login_path:
+        login_url = _build_url(creds["url"], login_path)
+        sess.post(
+            login_url,
+            data={
+                "id": creds["login_id"],
+                "pw": creds["password"],
+                "user_id": creds["login_id"],
+                "user_pw": creds["password"],
+            },
+            timeout=timeout_s,
+        )
+    _POONGLIM_SESSION = sess
+    _POONGLIM_SESSION_META["key"] = sess_key
+    _POONGLIM_SESSION_META["logged_in_at"] = time.time()
+    return sess
 
 DEFAULT_ADAPTER_CONFIG: Dict[str, Any] = {
     "mode": "pending_mapping",  # "pending_mapping" | "http_direct"
@@ -179,17 +249,13 @@ def lookup_vehicle_poonglim(plate_or_last4: str) -> Dict[str, Any]:
                 }
             timeout_s = max(3, int(cfg.get("timeout_sec") or 10))
             try:
-                sess = requests.Session()
-                login_url = _build_url(creds["url"], str(cfg.get("login_path") or ""))
-                if cfg.get("login_path"):
-                    sess.post(
-                        login_url,
-                        data={"id": creds["login_id"], "pw": creds["password"], "user_id": creds["login_id"], "user_pw": creds["password"]},
-                        timeout=timeout_s,
-                    )
+                sess = _get_authenticated_session(cfg, creds, timeout_s, force_relogin=False)
                 search_url = _build_url(creds["url"], search_path)
                 plate_param = str(cfg.get("plate_param") or "car_no")
                 resp = sess.post(search_url, data={plate_param: last4}, timeout=timeout_s)
+                if _looks_like_login_expired(resp) and cfg.get("login_path"):
+                    sess = _get_authenticated_session(cfg, creds, timeout_s, force_relogin=True)
+                    resp = sess.post(search_url, data={plate_param: last4}, timeout=timeout_s)
                 resp.encoding = resp.apparent_encoding or "utf-8"
                 text = resp.text or ""
                 plate_hits = re.findall(r"\d{2,3}[가-힣]\d{4}", text)
@@ -219,6 +285,7 @@ def lookup_vehicle_poonglim(plate_or_last4: str) -> Dict[str, Any]:
                     "message": f"풍림 주차서버 조회 완료 ({len(vehicles)}건)" if vehicles else f"뒷자리 '{last4}' 입차 내역을 찾지 못했습니다.",
                 }
             except Exception as exc:
+                _clear_poonglim_session_unlocked()
                 return {
                     "ok": False,
                     "mode": "http_direct",
@@ -279,21 +346,16 @@ def apply_parking_ticket_poonglim(
                 }
             timeout_s = max(3, int(cfg.get("timeout_sec") or 10))
             try:
-                sess = requests.Session()
-                if cfg.get("login_path"):
-                    sess.post(
-                        _build_url(creds["url"], str(cfg.get("login_path"))),
-                        data={"id": creds["login_id"], "pw": creds["password"], "user_id": creds["login_id"], "user_pw": creds["password"]},
-                        timeout=timeout_s,
-                    )
+                sess = _get_authenticated_session(cfg, creds, timeout_s, force_relogin=False)
                 ticket_code = str((cfg.get("ticket_codes") or {}).get(ticket_type) or ticket_type)
                 plate_param = str(cfg.get("plate_param") or "car_no")
                 ticket_param = str(cfg.get("ticket_param") or "ticket_type")
-                resp = sess.post(
-                    _build_url(creds["url"], apply_path),
-                    data={plate_param: norm_p or last4, ticket_param: ticket_code, "car_key": car_key or norm_p or last4},
-                    timeout=timeout_s,
-                )
+                apply_url = _build_url(creds["url"], apply_path)
+                apply_data = {plate_param: norm_p or last4, ticket_param: ticket_code, "car_key": car_key or norm_p or last4}
+                resp = sess.post(apply_url, data=apply_data, timeout=timeout_s)
+                if _looks_like_login_expired(resp) and cfg.get("login_path"):
+                    sess = _get_authenticated_session(cfg, creds, timeout_s, force_relogin=True)
+                    resp = sess.post(apply_url, data=apply_data, timeout=timeout_s)
                 if resp.status_code >= 400:
                     return {
                         "ok": False,
@@ -306,6 +368,7 @@ def apply_parking_ticket_poonglim(
                     "message": f"[{ticket_type}] 풍림 주차등록 완료 ({norm_p or last4})",
                 }
             except Exception as exc:
+                _clear_poonglim_session_unlocked()
                 return {
                     "ok": False,
                     "sync_status": "연동실패",

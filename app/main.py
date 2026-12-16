@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -67,16 +67,17 @@ from app.sheets_service import (
     send_dooray_message,
     submit_daily_audit_payload,
     submit_parking_change_request,
+    sync_visitor_parking_row_to_gsheet,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.7.0"
-APP_UPDATED_AT = "2026-12-17 01:40 KST"
+APP_VERSION = "v4.7.1"
+APP_UPDATED_AT = "2026-12-17 01:55 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.7.0")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.7.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -773,7 +774,7 @@ def parking_portal_unlock(req: ParkingPortalUnlockRequest):
 
 
 @app.post("/api/parking-portal/lookup")
-def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request):
+def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request, background_tasks: BackgroundTasks):
     role, allowed_ticket = _resolve_parking_portal_role(request)
     last4 = extract_last4(req.plate_last4)
     if len(last4) != 4:
@@ -793,7 +794,8 @@ def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request):
         not lookup_res.get("ok")
         or (lookup_res.get("mode") == "http_direct" and not (lookup_res.get("vehicles") or []))
     ):
-        _alert_dooray_instructor_parking_error(
+        background_tasks.add_task(
+            _alert_dooray_instructor_parking_error,
             instructor_name=req.user_name or "강사",
             plate=req.plate_last4,
             plate_last4=last4,
@@ -825,7 +827,7 @@ def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request):
 
 
 @app.post("/api/parking-portal/register")
-def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request):
+def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request, background_tasks: BackgroundTasks):
     role, allowed_ticket = _resolve_parking_portal_role(request)
     req_ticket = (req.ticket_type or "").strip()
     if req_ticket != allowed_ticket:
@@ -871,7 +873,7 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request)
 
     if not apply_res.get("ok"):
         err_reason = str(apply_res.get("message") or "풍림 주차등록 연동 실패")
-        record_visitor_parking_log(
+        _, _, fail_row = record_visitor_parking_log(
             account_type=account_label,
             user_name=actor_name,
             plate_last4=last4,
@@ -879,22 +881,29 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request)
             ticket_type=allowed_ticket,
             sync_status=str(apply_res.get("sync_status") or "연동실패"),
             note=err_reason,
+            sync_gsheet=False,
         )
+        background_tasks.add_task(sync_visitor_parking_row_to_gsheet, fail_row)
         if role == "instructor_parking":
-            _alert_dooray_instructor_parking_error(
+            background_tasks.add_task(
+                _alert_dooray_instructor_parking_error,
                 instructor_name=actor_name,
                 plate=raw_plate or last4,
                 plate_last4=last4,
                 stage="무한주차 등록",
                 reason=err_reason,
             )
-            raise HTTPException(
+            return JSONResponse(
                 status_code=502,
-                detail=f"강사 주차등록 처리 중 오류가 발생했습니다. 담당자에게 두레이 알림이 발송되었습니다. ({err_reason})",
+                content={
+                    "detail": f"강사 주차등록 처리 중 오류가 발생했습니다. 담당자에게 두레이 알림이 발송되었습니다. ({err_reason})"
+                },
+                background=background_tasks,
             )
-        raise HTTPException(
+        return JSONResponse(
             status_code=502,
-            detail="주차 처리 중 오류가 발생했습니다. 6층 데스크에 문의해주세요.",
+            content={"detail": "주차 처리 중 오류가 발생했습니다. 6층 데스크에 문의해주세요."},
+            background=background_tasks,
         )
 
     sync_status = str(apply_res.get("sync_status") or "연동완료")
@@ -906,7 +915,9 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request)
         ticket_type=allowed_ticket,
         sync_status=sync_status,
         note=(req.note or "").strip(),
+        sync_gsheet=False,
     )
+    background_tasks.add_task(sync_visitor_parking_row_to_gsheet, saved_row)
     return {
         "ok": bool(ok_log),
         "log_id": saved_row.get("등록ID"),

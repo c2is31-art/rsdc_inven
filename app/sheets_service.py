@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import tomllib
 import uuid
@@ -75,6 +76,14 @@ STANDARD_CLASSROOMS: List[str] = [
     "별관 601호", "별관 602호",
 ]
 _SIGNAGE_SCHEDULE_CACHE: Dict[str, Any] = {"ts": 0.0, "rows": [], "source": "", "fetched_at": ""}
+
+_CONFIG_CACHE_LOCK = threading.Lock()
+_GSHEET_CONFIG_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_GSHEET_CONFIG_CACHE_TTL_SEC = 60.0
+
+_VISITOR_PARKING_CACHE_LOCK = threading.Lock()
+_VISITOR_PARKING_CACHE: Dict[str, Any] = {"ts": 0.0, "date": "", "local_mtime": 0.0, "rows": None}
+_VISITOR_PARKING_CACHE_TTL_SEC = 45.0
 
 PARKING_MASTER_COLUMNS: List[str] = [
     "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
@@ -558,16 +567,37 @@ def load_ops_field_settings() -> Dict[str, Any]:
     return {}
 
 
-def load_config_map() -> Dict[str, str]:
+def invalidate_config_cache() -> None:
+    with _CONFIG_CACHE_LOCK:
+        _GSHEET_CONFIG_CACHE["ts"] = 0.0
+        _GSHEET_CONFIG_CACHE["data"] = None
+
+
+def load_config_map(force_refresh: bool = False) -> Dict[str, str]:
     out: Dict[str, str] = {}
     bundle = get_google_bundle()
     if bundle:
-        cfg_df = read_ws_df(SHEET_CONFIG, ["카테고리", "항목값"])
-        for _, r in cfg_df.iterrows():
-            k = str(r.get("카테고리", "")).strip()
-            v = str(r.get("항목값", "")).strip().strip('"').strip("'")
-            if k and v:
-                out[k] = v
+        cached_remote: Optional[Dict[str, str]] = None
+        if not force_refresh:
+            with _CONFIG_CACHE_LOCK:
+                c_data = _GSHEET_CONFIG_CACHE.get("data")
+                c_ts = float(_GSHEET_CONFIG_CACHE.get("ts") or 0.0)
+                if isinstance(c_data, dict) and (time.time() - c_ts < _GSHEET_CONFIG_CACHE_TTL_SEC):
+                    cached_remote = dict(c_data)
+        if cached_remote is not None:
+            out = cached_remote
+        else:
+            remote_out: Dict[str, str] = {}
+            cfg_df = read_ws_df(SHEET_CONFIG, ["카테고리", "항목값"])
+            for _, r in cfg_df.iterrows():
+                k = str(r.get("카테고리", "")).strip()
+                v = str(r.get("항목값", "")).strip().strip('"').strip("'")
+                if k and v:
+                    remote_out[k] = v
+            with _CONFIG_CACHE_LOCK:
+                _GSHEET_CONFIG_CACHE["ts"] = time.time()
+                _GSHEET_CONFIG_CACHE["data"] = dict(remote_out)
+            out = dict(remote_out)
     ops_s = load_ops_field_settings()
     for k in (
         "assistant_pin",
@@ -600,7 +630,9 @@ def upsert_config_map_entries(updates: Dict[str, str]) -> Tuple[bool, str]:
         for k, v in clean_upd.items():
             rows.append({"카테고리": k, "항목값": v})
         merged_df = pd.DataFrame(rows, columns=["카테고리", "항목값"])
-        return overwrite_ws_df(SHEET_CONFIG, merged_df, ["카테고리", "항목값"])
+        ok, msg = overwrite_ws_df(SHEET_CONFIG, merged_df, ["카테고리", "항목값"])
+        invalidate_config_cache()
+        return ok, msg
     except Exception as exc:
         return False, f"config 시트 갱신 실패: {exc}"
 
@@ -1587,6 +1619,56 @@ def get_parking_portal_auth_cfg() -> Dict[str, str]:
     }
 
 
+def _get_visitor_parking_local_mtime() -> float:
+    lp = LOCAL_FILE_MAP.get(SHEET_VISITOR_PARKING_LOG)
+    if not lp or not lp.is_file():
+        return 0.0
+    try:
+        return float(lp.stat().st_mtime)
+    except Exception:
+        return 0.0
+
+
+def invalidate_visitor_parking_cache() -> None:
+    with _VISITOR_PARKING_CACHE_LOCK:
+        _VISITOR_PARKING_CACHE["ts"] = 0.0
+        _VISITOR_PARKING_CACHE["date"] = ""
+        _VISITOR_PARKING_CACHE["local_mtime"] = 0.0
+        _VISITOR_PARKING_CACHE["rows"] = None
+
+
+def _get_visitor_parking_rows_cached(force_refresh: bool = False) -> List[Dict[str, str]]:
+    today_s = kst_now().strftime("%Y-%m-%d")
+    cur_mtime = _get_visitor_parking_local_mtime()
+    if not force_refresh:
+        with _VISITOR_PARKING_CACHE_LOCK:
+            c_rows = _VISITOR_PARKING_CACHE.get("rows")
+            c_ts = float(_VISITOR_PARKING_CACHE.get("ts") or 0.0)
+            c_date = str(_VISITOR_PARKING_CACHE.get("date") or "")
+            c_mtime = float(_VISITOR_PARKING_CACHE.get("local_mtime") or 0.0)
+            if (
+                isinstance(c_rows, list)
+                and c_date == today_s
+                and c_mtime == cur_mtime
+                and (time.time() - c_ts < _VISITOR_PARKING_CACHE_TTL_SEC)
+            ):
+                return [dict(r) for r in c_rows]
+
+    df = read_ws_df(SHEET_VISITOR_PARKING_LOG, VISITOR_PARKING_LOG_COLUMNS)
+    loaded_rows: List[Dict[str, str]] = []
+    if df is not None and not df.empty:
+        for _, r in df.iterrows():
+            loaded_rows.append({c: str(r.get(c) or "") for c in VISITOR_PARKING_LOG_COLUMNS})
+
+    new_mtime = _get_visitor_parking_local_mtime()
+    with _VISITOR_PARKING_CACHE_LOCK:
+        _VISITOR_PARKING_CACHE["ts"] = time.time()
+        _VISITOR_PARKING_CACHE["date"] = today_s
+        _VISITOR_PARKING_CACHE["local_mtime"] = new_mtime
+        _VISITOR_PARKING_CACHE["rows"] = [dict(r) for r in loaded_rows]
+    return [dict(r) for r in loaded_rows]
+
+
 def check_visitor_parking_duplicate_today(
     plate_or_last4: str,
     account_type: str = "방문객",
@@ -1603,11 +1685,11 @@ def check_visitor_parking_duplicate_today(
     if not norm_in and not last4_in:
         return False, None
 
-    df = read_ws_df(SHEET_VISITOR_PARKING_LOG, VISITOR_PARKING_LOG_COLUMNS)
-    if df is None or df.empty:
+    rows = _get_visitor_parking_rows_cached()
+    if not rows:
         return False, None
 
-    for _, row in df.iterrows():
+    for row in rows:
         r_date = str(row.get("등록일자") or str(row.get("등록일시") or "")[:10]).strip()
         if r_date != today_s:
             continue
@@ -1630,6 +1712,29 @@ def check_visitor_parking_duplicate_today(
     return False, None
 
 
+def sync_visitor_parking_row_to_gsheet(row_dict: Dict[str, Any]) -> Tuple[bool, str]:
+    """방문·강사 주차 등록 1행을 Google Sheets(`방문주차_등록이력`)에만 안전하게 비동기 추가합니다."""
+    try:
+        bundle = get_google_bundle()
+        if not bundle:
+            return True, "오프라인(로컬 저장만 수행)"
+        sh = bundle["sh"]
+        cols = VISITOR_PARKING_LOG_COLUMNS
+        try:
+            ws = _call_retry(lambda: sh.worksheet(SHEET_VISITOR_PARKING_LOG))
+            headers = _call_retry(lambda: ws.row_values(1))
+        except Exception:
+            ws = _call_retry(lambda: sh.add_worksheet(title=SHEET_VISITOR_PARKING_LOG, rows=500, cols=len(cols) + 2))
+            _call_retry(lambda: ws.update([cols], value_input_option="USER_ENTERED"))
+            headers = cols
+        ordered_cols = headers if headers else cols
+        row_vals = [str(row_dict.get(c, "")) for c in ordered_cols]
+        _call_retry(lambda: ws.append_row(row_vals, value_input_option="USER_ENTERED"))
+        return True, f"Google Sheets({SHEET_VISITOR_PARKING_LOG}) 백그라운드 추가 완료"
+    except Exception as exc:
+        return False, f"Google Sheets 백그라운드 기록 실패 (로컬 보존됨): {exc}"
+
+
 def record_visitor_parking_log(
     account_type: str,
     user_name: str,
@@ -1638,6 +1743,7 @@ def record_visitor_parking_log(
     ticket_type: str,
     sync_status: str,
     note: str = "",
+    sync_gsheet: bool = True,
 ) -> Tuple[bool, str, Dict[str, str]]:
     now_dt = kst_now()
     now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -1655,22 +1761,39 @@ def record_visitor_parking_log(
         "풍림연동상태": str(sync_status or "").strip(),
         "비고": str(note or "").strip(),
     }
-    ok_w, msg_w = append_ws_row(SHEET_VISITOR_PARKING_LOG, row, columns=VISITOR_PARKING_LOG_COLUMNS)
-    return ok_w, msg_w, row
+    cols = VISITOR_PARKING_LOG_COLUMNS
+    with _VISITOR_PARKING_CACHE_LOCK:
+        cur_local = _read_local_df(SHEET_VISITOR_PARKING_LOG, cols)
+        new_row_df = pd.DataFrame([{c: row.get(c, "") for c in cols}])
+        merged_local = pd.concat([cur_local, new_row_df], ignore_index=True) if not cur_local.empty else new_row_df
+        _write_local_df(SHEET_VISITOR_PARKING_LOG, merged_local, cols)
+        if isinstance(_VISITOR_PARKING_CACHE.get("rows"), list):
+            _VISITOR_PARKING_CACHE["rows"].append(dict(row))
+            _VISITOR_PARKING_CACHE["ts"] = time.time()
+            _VISITOR_PARKING_CACHE["date"] = date_s
+            _VISITOR_PARKING_CACHE["local_mtime"] = _get_visitor_parking_local_mtime()
+
+    if sync_gsheet:
+        ok_w, msg_w = sync_visitor_parking_row_to_gsheet(row)
+        return ok_w, msg_w, row
+    return True, "메모리·로컬 즉시 반영 (Google Sheets 백그라운드 동기화)", row
 
 
 def get_instructor_parking_logs(user_name: str, limit: int = 10) -> List[Dict[str, str]]:
     clean_u = str(user_name or "").strip()
     if not clean_u:
         return []
-    df = read_ws_df(SHEET_VISITOR_PARKING_LOG, VISITOR_PARKING_LOG_COLUMNS)
-    if df is None or df.empty:
+    rows = _get_visitor_parking_rows_cached()
+    if not rows:
         return []
-    sub = df[(df["계정구분"].astype(str).str.strip() == "강사") & (df["사용자명"].astype(str).str.strip() == clean_u)].copy()
-    if sub.empty:
+    sub_rows = [
+        r for r in rows
+        if str(r.get("계정구분") or "").strip() == "강사" and str(r.get("사용자명") or "").strip() == clean_u
+    ]
+    if not sub_rows:
         return []
-    sub = sub.sort_values("등록일시", ascending=False).head(max(1, int(limit)))
-    return [{c: str(r.get(c) or "") for c in VISITOR_PARKING_LOG_COLUMNS} for _, r in sub.iterrows()]
+    sub_rows.sort(key=lambda r: str(r.get("등록일시") or ""), reverse=True)
+    return [{c: str(r.get(c) or "") for c in VISITOR_PARKING_LOG_COLUMNS} for r in sub_rows[:max(1, int(limit))]]
 
 
 # -----------------------------------------------------------------------------
