@@ -46,6 +46,11 @@
     currentStockAlert: null,
     deferredInstallPrompt: null,
     pendingProtectedTab: null,
+    scheduleDate: "",
+    scheduleData: null,
+    scheduleSlotFilter: "전체",
+    scheduleFloorFilter: "전체",
+    scheduleLoaded: false,
   };
 
   // ---------------------------------------------------------------------------
@@ -433,17 +438,20 @@
     const pill = $("btnAuthStatus");
     const histBtn = $("btnMyHistory");
     const parkBtn = $("btnParkingReq");
+    const schedNav = $("navScheduleBtn");
     const real = isValidRealName(state.userName) ? state.userName.trim() : "";
     if (state.authenticated) {
       pill.textContent = real ? `✓ ${real} (변경)` : "실명 등록";
       pill.classList.add("ok");
       if (histBtn) histBtn.classList.remove("hidden");
       if (parkBtn) parkBtn.classList.remove("hidden");
+      if (schedNav) schedNav.classList.remove("hidden");
     } else {
-      pill.textContent = "조교 인증";
+      pill.textContent = "직원·강사 인증";
       pill.classList.remove("ok");
       if (histBtn) histBtn.classList.add("hidden");
       if (parkBtn) parkBtn.classList.add("hidden");
+      if (schedNav) schedNav.classList.add("hidden");
     }
     if (real) {
       if (!isValidRealName($("auditorNameInput").value)) $("auditorNameInput").value = real;
@@ -457,7 +465,7 @@
   // Navigation
   // ---------------------------------------------------------------------------
   function switchTab(tabName) {
-    if ((tabName === "audit" || tabName === "purchase" || tabName === "stock") && !state.authenticated) {
+    if ((tabName === "audit" || tabName === "purchase" || tabName === "stock" || tabName === "schedule") && !state.authenticated) {
       state.pendingProtectedTab = tabName;
       openAuthModal();
       return;
@@ -472,6 +480,10 @@
 
     const submitBar = $("stickyAuditSubmitBar");
     submitBar.classList.toggle("hidden", tabName !== "audit" || !state.authenticated);
+
+    if (tabName === "schedule" && !state.scheduleLoaded) {
+      loadTodaySchedule(false);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1357,6 +1369,176 @@
   }
 
   // ---------------------------------------------------------------------------
+  // TAB 5: 당일 수업 · 강의실 조회 (직원·조교 전용 · 사이니지 배정표 동기화)
+  // ---------------------------------------------------------------------------
+  function getTodayKstIso() {
+    const now = new Date();
+    const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+    const kst = new Date(utc + 9 * 3600000);
+    return kst.toISOString().slice(0, 10);
+  }
+
+  function shiftScheduleDate(deltaDays) {
+    const baseStr = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || getTodayKstIso();
+    const parts = baseStr.split("-").map((n) => Number(n));
+    const dt = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+    dt.setUTCDate(dt.getUTCDate() + deltaDays);
+    const nextIso = dt.toISOString().slice(0, 10);
+    state.scheduleDate = nextIso;
+    if ($("scheduleDateInput")) $("scheduleDateInput").value = nextIso;
+    loadTodaySchedule(false);
+  }
+
+  async function loadTodaySchedule(forceRefresh = false) {
+    if (!state.authenticated) {
+      openAuthModal();
+      return;
+    }
+    const targetD = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || state.today || getTodayKstIso();
+    state.scheduleDate = targetD;
+    if ($("scheduleDateInput")) $("scheduleDateInput").value = targetD;
+
+    const listBox = $("scheduleListContainer");
+    if (listBox) {
+      listBox.innerHTML = `<div class="card" style="text-align:center;color:#64748B;padding:20px;">📡 강의실 배정표 수업 데이터를 불러오는 중...</div>`;
+    }
+
+    try {
+      const qs = new URLSearchParams({ target_date: targetD, refresh: forceRefresh ? "true" : "false" });
+      const res = await apiFetch(`/api/schedule/today?${qs.toString()}`);
+      state.scheduleData = res;
+      state.scheduleLoaded = true;
+      renderScheduleTab();
+    } catch (err) {
+      if (listBox) {
+        listBox.innerHTML = `<div class="card" style="color:#DC2626;font-weight:700;">❌ 수업 시간표 조회 실패: ${esc(err.message)}</div>`;
+      }
+    }
+  }
+
+  function renderScheduleTab() {
+    const box = $("scheduleListContainer");
+    const slotChips = $("scheduleSlotChips");
+    const floorChips = $("scheduleFloorChips");
+    const summaryEl = $("scheduleSummaryBar");
+    const syncBadge = $("scheduleSyncBadge");
+    const emptyBody = $("scheduleEmptyRoomsBody");
+    if (!box) return;
+
+    if (!state.authenticated) {
+      box.innerHTML = `<div class="card" style="text-align:center;padding:24px;">
+        <p style="font-weight:800;margin:0 0 10px;">🔐 직원 · 조교 인증 후 당일 수업·강의실 조회를 이용할 수 있습니다.</p>
+        <button type="button" class="btn-primary" onclick="document.getElementById('btnAuthStatus').click()">인증하기</button>
+      </div>`;
+      return;
+    }
+
+    const data = state.scheduleData;
+    if (!data) {
+      box.innerHTML = `<div class="card" style="text-align:center;color:#64748B;">조회 버튼을 눌러 수업 일정을 불러오세요.</div>`;
+      return;
+    }
+
+    if (syncBadge) {
+      const srcTxt = data.source === "signage_gas_live" ? "실시간 배정표 연동" : "로컬 배정표 스냅샷";
+      syncBadge.textContent = `${srcTxt} · ${data.target_date_label || data.target_date}`;
+    }
+
+    const slots = ["전체", "오전", "오후", "저녁"];
+    if (slotChips) {
+      slotChips.style.gridTemplateColumns = `repeat(${slots.length}, 1fr)`;
+      slotChips.innerHTML = slots
+        .map((sl) => {
+          const cnt = sl === "전체" ? data.today_count || 0 : ((data.slot_counts && data.slot_counts[sl]) || 0);
+          return `<button type="button" class="floor-chip ${state.scheduleSlotFilter === sl ? "active" : ""}" data-ss="${sl}">${sl}(${cnt})</button>`;
+        })
+        .join("");
+      slotChips.querySelectorAll(".floor-chip").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.scheduleSlotFilter = b.dataset.ss;
+          renderScheduleTab();
+        });
+      });
+    }
+
+    const fls = ["전체", ...((data.floors && data.floors.length) ? data.floors : ["2층", "6층", "7층", "별관"])];
+    if (floorChips) {
+      floorChips.style.gridTemplateColumns = `repeat(${fls.length}, 1fr)`;
+      floorChips.innerHTML = fls
+        .map((fl) => `<button type="button" class="floor-chip ${state.scheduleFloorFilter === fl ? "active" : ""}" data-sf="${esc(fl)}">${esc(fl)}</button>`)
+        .join("");
+      floorChips.querySelectorAll(".floor-chip").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.scheduleFloorFilter = b.dataset.sf;
+          renderScheduleTab();
+        });
+      });
+    }
+
+    const kw = ($("scheduleSearchInput") ? $("scheduleSearchInput").value : "").trim().toLowerCase();
+    const list = (data.classes || []).filter((c) => {
+      if (state.scheduleSlotFilter !== "전체" && c.시간대구분 !== state.scheduleSlotFilter) return false;
+      if (state.scheduleFloorFilter !== "전체" && c.층 !== state.scheduleFloorFilter) return false;
+      if (kw) {
+        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    if (summaryEl) {
+      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건)`;
+    }
+
+    if (!list.length) {
+      box.innerHTML = `<div class="card" style="text-align:center;padding:22px;color:#64748B;">해당 날짜 · 조건에 배정된 수업이 없습니다.</div>`;
+    } else {
+      const statusLabel = {
+        live: "🟢 진행중",
+        upcoming: "🕒 예정",
+        ended: "종료",
+        scheduled: "배정",
+      };
+      box.innerHTML = list
+        .map((c) => {
+          const stKey = c.status || "scheduled";
+          const stTxt = statusLabel[stKey] || "배정";
+          return `
+            <div class="sched-card ${esc(stKey)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="sched-room-badge">${esc(c.강의실_표준 || c.강의실 || "-")}</span>
+                  <span class="sched-slot-badge">${esc(c.시간대구분 || "-")}</span>
+                  ${c.층 ? `<span style="font-size:11.5px;font-weight:700;color:#475569;">${esc(c.층)}</span>` : ""}
+                </div>
+                <span class="sched-live-badge ${esc(stKey)}">${esc(stTxt)}</span>
+              </div>
+              <div style="font-size:15px;font-weight:800;color:#0F172A;">
+                ${esc(c.과목 || "단과")} · ${esc(c.선생님 || "-")}
+              </div>
+              <div style="font-size:12.5px;color:#334155;margin-top:3px;">
+                🕒 <b>${esc(c.수업시간 || "시간 미지정")}</b>${c.비고 ? ` &nbsp;│&nbsp; <span style="color:#B45309;font-weight:700;">${esc(c.비고)}</span>` : ""}
+              </div>
+            </div>`;
+        })
+        .join("");
+    }
+
+    if (emptyBody && data.empty_rooms_by_slot) {
+      const slotOrder = ["오전", "오후", "저녁"];
+      emptyBody.innerHTML = slotOrder
+        .map((sl) => {
+          const rms = data.empty_rooms_by_slot[sl] || [];
+          const chips = rms.length
+            ? rms.map((r) => `<span class="sched-empty-chip">${esc(r)}</span>`).join("")
+            : `<span style="color:#94A3B8;">여유 강의실 없음</span>`;
+          return `<div style="margin-bottom:6px;"><b>${sl}:</b> ${chips}</div>`;
+        })
+        .join("");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Auth Modal & URL Query Handling
   // ---------------------------------------------------------------------------
   let _signageDatalistLoaded = false;
@@ -1833,6 +2015,24 @@
 
     $("stockSearchInput").addEventListener("input", renderStockTab);
     $("btnRefreshStock").addEventListener("click", refreshStockOnly);
+
+    if ($("btnSchedPrevDay")) $("btnSchedPrevDay").addEventListener("click", () => shiftScheduleDate(-1));
+    if ($("btnSchedToday")) {
+      $("btnSchedToday").addEventListener("click", () => {
+        state.scheduleDate = getTodayKstIso();
+        if ($("scheduleDateInput")) $("scheduleDateInput").value = state.scheduleDate;
+        loadTodaySchedule(false);
+      });
+    }
+    if ($("btnSchedNextDay")) $("btnSchedNextDay").addEventListener("click", () => shiftScheduleDate(1));
+    if ($("btnSchedRefresh")) $("btnSchedRefresh").addEventListener("click", () => loadTodaySchedule(true));
+    if ($("scheduleDateInput")) {
+      $("scheduleDateInput").addEventListener("change", (e) => {
+        state.scheduleDate = e.target.value;
+        loadTodaySchedule(false);
+      });
+    }
+    if ($("scheduleSearchInput")) $("scheduleSearchInput").addEventListener("input", renderScheduleTab);
 
     $("btnPhotoModalClose").addEventListener("click", () => $("photoModal").classList.add("hidden"));
     $("photoModal").addEventListener("click", (e) => {

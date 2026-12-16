@@ -55,6 +55,7 @@ from app.sheets_service import (
     get_my_submission_history,
     get_parking_portal_auth_cfg,
     get_synced_signage_instructors,
+    get_daily_classroom_schedule,
     kst_now,
     match_signage_instructor_name,
     normalize_battery_name,
@@ -72,10 +73,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.6.4"
-APP_UPDATED_AT = "2026-12-17 01:20 KST"
+APP_VERSION = "v4.7.0"
+APP_UPDATED_AT = "2026-12-17 01:40 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.6.4")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.7.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -361,6 +362,20 @@ def get_inventory(request: Request, token: str = Query(default="")):
         "server_time": payload["server_time"],
         "stock_items": payload["stock_items"],
     }
+
+
+@app.get("/api/schedule/today")
+def get_today_schedule(
+    request: Request,
+    target_date: str = Query(default=""),
+    refresh: bool = Query(default=False),
+    token: str = Query(default=""),
+):
+    """직원·조교 전용: 강의실 배정표(사이니지)와 동기화된 당일 수업 및 강의실 현황 조회."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="당일 수업·강의실 조회는 직원·조교 인증이 필요합니다.")
+    return get_daily_classroom_schedule(target_date_str=target_date, force_refresh=bool(refresh))
 
 
 @app.get("/api/stock/match")

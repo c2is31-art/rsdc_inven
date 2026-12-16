@@ -64,6 +64,18 @@ SHEET_SIGNAGE_CONFIG = "사이니지_설정"
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 
+SIGNAGE_GAS_EXEC_URL: str = (
+    os.getenv("SIGNAGE_GAS_EXEC_URL", "").strip()
+    or "https://script.google.com/macros/s/AKfycbwx8u_y1YKrMBEGYlBSOkMW2imAJeV_3KoCHIKO0JgFPvY-3D0EvJVTXP9kvgogWJTdtQ/exec"
+)
+STANDARD_CLASSROOMS: List[str] = [
+    "201호", "202호", "203호", "204호",
+    "601호", "602호", "603호",
+    "701호", "702호", "703호", "704호",
+    "별관 601호", "별관 602호",
+]
+_SIGNAGE_SCHEDULE_CACHE: Dict[str, Any] = {"ts": 0.0, "rows": [], "source": "", "fetched_at": ""}
+
 PARKING_MASTER_COLUMNS: List[str] = [
     "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
 ]
@@ -1803,3 +1815,262 @@ def match_signage_instructor_name(raw_name: str) -> Tuple[bool, str, str]:
             return True, k, subj
 
     return False, "", ""
+
+
+# -----------------------------------------------------------------------------
+# 강의실 배정표(사이니지 디스플레이_공개) 당일 수업 · 강의실 조회 동기화
+# -----------------------------------------------------------------------------
+def _match_schedule_date(raw_date: str, target_dt: datetime) -> bool:
+    """
+    Code.gs::isSheetDateMatchingTarget_와 동일한 규칙으로 날짜 문자열을 매칭합니다.
+    지원 형식: '12/17(목)', '12/17', '2026-12-17', '12/15~12/20' 범위.
+    """
+    raw = str(raw_date or "").strip()
+    if not raw:
+        return False
+    m_tgt = target_dt.month
+    d_tgt = target_dt.day
+
+    range_parts = re.split(r"~|\s+-\s+", raw)
+    if len(range_parts) == 2:
+        ma = re.search(r"(?:\d{4}[/-])?(\d{1,2})[/-](\d{1,2})", range_parts[0])
+        mb = re.search(r"(?:\d{4}[/-])?(\d{1,2})[/-](\d{1,2})", range_parts[1])
+        if ma and mb:
+            target_key = m_tgt * 100 + d_tgt
+            start_key = int(ma.group(1)) * 100 + int(ma.group(2))
+            end_key = int(mb.group(1)) * 100 + int(mb.group(2))
+            if start_key <= end_key:
+                return start_key <= target_key <= end_key
+            return target_key >= start_key or target_key <= end_key
+
+    m1 = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})\s*(?:\([월화수목금토일]\))?\s*$", raw)
+    if m1:
+        return int(m1.group(1)) == m_tgt and int(m1.group(2)) == d_tgt
+
+    m2 = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", raw)
+    if m2:
+        return int(m2.group(2)) == m_tgt and int(m2.group(3)) == d_tgt
+
+    m3 = re.search(r"(\d{1,2})[/-](\d{1,2})", raw)
+    if m3:
+        return int(m3.group(1)) == m_tgt and int(m3.group(2)) == d_tgt
+
+    return False
+
+
+def _infer_floor_from_room(floor: str, room: str) -> str:
+    fl = str(floor or "").strip()
+    rm = str(room or "").strip()
+    if fl:
+        return fl
+    if "별관" in rm:
+        return "별관"
+    m = re.search(r"(\d{3})", rm)
+    if m:
+        return f"{m.group(1)[0]}층"
+    return ""
+
+
+def _normalize_room_label(floor: str, room: str) -> str:
+    rm = re.sub(r"\s+", " ", str(room or "").strip())
+    fl = _infer_floor_from_room(floor, rm)
+    if not rm:
+        return fl
+    if "별관" in fl or "별관" in rm:
+        num = re.search(r"(\d{3})", rm)
+        return f"별관 {num.group(1)}호" if num else (rm if "호" in rm else f"별관 {rm}")
+    m_num = re.fullmatch(r"(\d{3})\s*호?", rm)
+    if m_num:
+        return f"{m_num.group(1)}호"
+    return rm
+
+
+def _parse_lesson_minutes(lesson_time: str) -> Tuple[Optional[int], Optional[int]]:
+    txt = str(lesson_time or "").strip()
+    if not txt:
+        return None, None
+    m_rng = re.search(r"(\d{1,2}):(\d{2})\s*[-~]\s*(\d{1,2}):(\d{2})", txt)
+    if m_rng:
+        st_m = int(m_rng.group(1)) * 60 + int(m_rng.group(2))
+        en_m = int(m_rng.group(3)) * 60 + int(m_rng.group(4))
+        return st_m, en_m
+    m_one = re.search(r"(\d{1,2}):(\d{2})", txt)
+    if m_one:
+        st_m = int(m_one.group(1)) * 60 + int(m_one.group(2))
+        return st_m, None
+    return None, None
+
+
+def _compute_class_status(lesson_time: str, target_date_str: str, now_dt: datetime) -> str:
+    today_str = now_dt.strftime("%Y-%m-%d")
+    if target_date_str != today_str:
+        return "scheduled"
+    st_m, en_m = _parse_lesson_minutes(lesson_time)
+    if st_m is None:
+        return "scheduled"
+    cur_m = now_dt.hour * 60 + now_dt.minute
+    eff_en = en_m if en_m is not None else (st_m + 180)
+    if st_m <= cur_m <= eff_en:
+        return "live"
+    if cur_m < st_m:
+        return "upcoming"
+    return "ended"
+
+
+def _normalize_schedule_row(raw: Dict[str, Any]) -> Dict[str, str]:
+    raw_date = str(raw.get("날짜") or "").strip()
+    slot = str(raw.get("시간대구분") or raw.get("시간대") or "").strip()
+    room_raw = str(raw.get("강의실") or "").strip()
+    floor = _infer_floor_from_room(str(raw.get("층") or "").strip(), room_raw)
+    room_std = _normalize_room_label(floor, room_raw)
+    subj = str(raw.get("과목") or raw.get("강좌명") or "").strip()
+    teacher = str(raw.get("선생님") or raw.get("강사명") or "").strip()
+    lesson_time = str(raw.get("수업시간") or raw.get("시간") or "").strip()
+    note = str(raw.get("비고") or "").strip()
+    if not slot and lesson_time:
+        st_m, _ = _parse_lesson_minutes(lesson_time)
+        if st_m is not None:
+            slot = "저녁" if st_m >= 1020 else ("오후" if st_m >= 660 else "오전")
+    return {
+        "날짜": raw_date,
+        "시간대구분": slot,
+        "층": floor,
+        "강의실": room_raw,
+        "강의실_표준": room_std,
+        "과목": subj,
+        "선생님": teacher,
+        "수업시간": lesson_time,
+        "비고": note,
+    }
+
+
+def load_signage_schedule_rows(force_refresh: bool = False) -> Tuple[List[Dict[str, str]], str, str]:
+    """
+    1순위: 사이니지 GAS 웹앱(`?mode=bundle`) 실시간 전체 rows 조회
+    2순위: 로컬 `academy_ops_hub/data/signage/signage_state.json` 폴백
+    """
+    now_ts = time.time()
+    cached_rows = _SIGNAGE_SCHEDULE_CACHE.get("rows")
+    if not force_refresh and cached_rows and (now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0) < 180.0):
+        return list(cached_rows), str(_SIGNAGE_SCHEDULE_CACHE.get("source") or ""), str(_SIGNAGE_SCHEDULE_CACHE.get("fetched_at") or "")
+
+    rows_norm: List[Dict[str, str]] = []
+    source = ""
+
+    if SIGNAGE_GAS_EXEC_URL:
+        try:
+            resp = requests.get(SIGNAGE_GAS_EXEC_URL, params={"mode": "bundle"}, timeout=12)
+            if resp.status_code == 200:
+                payload = resp.json()
+                raw_list = (payload or {}).get("rows") or []
+                if isinstance(raw_list, list) and raw_list:
+                    rows_norm = [_normalize_schedule_row(r) for r in raw_list if isinstance(r, dict)]
+                    source = "signage_gas_live"
+        except Exception:
+            rows_norm = []
+
+    if not rows_norm:
+        local_sig = WORKSPACE_ROOT / "academy_ops_hub" / "data" / "signage" / "signage_state.json"
+        if local_sig.is_file():
+            try:
+                raw_json = json.loads(local_sig.read_text(encoding="utf-8"))
+                disp = (raw_json or {}).get("display_rows") or []
+                if isinstance(disp, list):
+                    rows_norm = [_normalize_schedule_row(r) for r in disp if isinstance(r, dict)]
+                    source = "ops_hub_local_signage"
+            except Exception:
+                pass
+
+    fetched_at = get_kst_now()
+    if rows_norm:
+        _SIGNAGE_SCHEDULE_CACHE["ts"] = now_ts
+        _SIGNAGE_SCHEDULE_CACHE["rows"] = rows_norm
+        _SIGNAGE_SCHEDULE_CACHE["source"] = source
+        _SIGNAGE_SCHEDULE_CACHE["fetched_at"] = fetched_at
+
+    return rows_norm, (source or "unavailable"), fetched_at
+
+
+def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    지정 날짜(기본 KST 오늘)의 수업 및 강의실 배정 현황과 시간대별 빈 강의실을 반환합니다.
+    """
+    now_dt = kst_now()
+    clean_d = str(target_date_str or "").strip()
+    if clean_d:
+        try:
+            target_dt = datetime.strptime(clean_d[:10], "%Y-%m-%d").replace(tzinfo=KST)
+        except Exception:
+            target_dt = now_dt
+    else:
+        target_dt = now_dt
+
+    t_date_iso = target_dt.strftime("%Y-%m-%d")
+    weekday_ko = ("월", "화", "수", "목", "금", "토", "일")[target_dt.weekday()]
+    t_date_label = f"{target_dt.month}/{target_dt.day}({weekday_ko})"
+
+    all_rows, source, fetched_at = load_signage_schedule_rows(force_refresh=force_refresh)
+    matched: List[Dict[str, Any]] = []
+    for r in all_rows:
+        if not _match_schedule_date(r.get("날짜", ""), target_dt):
+            continue
+        item = dict(r)
+        item["status"] = _compute_class_status(item.get("수업시간", ""), t_date_iso, now_dt)
+        matched.append(item)
+
+    slot_rank = {"오전": 0, "오후": 1, "저녁": 2}
+    floor_rank = {"2층": 0, "6층": 1, "7층": 2, "별관": 3}
+
+    def _sort_key(it: Dict[str, Any]) -> Tuple[int, int, int, str]:
+        st_m, _ = _parse_lesson_minutes(it.get("수업시간", ""))
+        return (
+            slot_rank.get(it.get("시간대구분", ""), 9),
+            st_m if st_m is not None else 9999,
+            floor_rank.get(it.get("층", ""), 9),
+            str(it.get("강의실_표준") or it.get("강의실") or ""),
+        )
+
+    matched.sort(key=_sort_key)
+
+    slot_counts = {"오전": 0, "오후": 0, "저녁": 0, "기타": 0}
+    used_rooms_by_slot: Dict[str, set] = {"오전": set(), "오후": set(), "저녁": set()}
+    floors_seen = set()
+    live_cnt = 0
+
+    for it in matched:
+        sl = it.get("시간대구분", "")
+        if sl in ("오전", "오후", "저녁"):
+            slot_counts[sl] += 1
+            if it.get("강의실_표준"):
+                used_rooms_by_slot[sl].add(it["강의실_표준"])
+        else:
+            slot_counts["기타"] += 1
+        if it.get("층"):
+            floors_seen.add(it["층"])
+        if it.get("status") == "live":
+            live_cnt += 1
+
+    empty_rooms_by_slot = {
+        sl: [rm for rm in STANDARD_CLASSROOMS if rm not in used_rooms_by_slot[sl]]
+        for sl in ("오전", "오후", "저녁")
+    }
+    floor_order = [f for f in ("2층", "6층", "7층", "별관") if f in floors_seen] + sorted(
+        [f for f in floors_seen if f not in ("2층", "6층", "7층", "별관")]
+    )
+
+    return {
+        "ok": True,
+        "target_date": t_date_iso,
+        "target_date_label": t_date_label,
+        "weekday_ko": weekday_ko,
+        "server_time_kst": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "source": source,
+        "fetched_at": fetched_at,
+        "total_all_rows": len(all_rows),
+        "today_count": len(matched),
+        "live_count": live_cnt,
+        "slot_counts": slot_counts,
+        "floors": floor_order,
+        "classes": matched,
+        "empty_rooms_by_slot": empty_rooms_by_slot,
+    }

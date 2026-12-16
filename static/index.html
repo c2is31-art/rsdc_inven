@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.6.4 · 2026-12-17 01:20 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.7.0 · 2026-12-17 01:40 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -217,6 +217,36 @@
       </div>
       <div id="stockListContainer"></div>
     </section>
+
+    <!-- TAB 5: 당일 수업 · 강의실 조회 (직원·조교 전용 · 사이니지 배정표 동기화) -->
+    <section id="tab-schedule" class="tab-panel hidden">
+      <div class="card" style="padding:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:13px;font-weight:800;color:#0F172A;">🏫 강의실 배정표 실시간 수업 조회</span>
+          <span id="scheduleSyncBadge" style="font-size:11px;font-weight:700;color:#475569;">사이니지 연동</span>
+        </div>
+        <div class="sched-date-bar">
+          <button type="button" id="btnSchedPrevDay" class="btn-secondary" style="min-height:36px;padding:0 8px;font-size:12px;">◀ 어제</button>
+          <input id="scheduleDateInput" type="date" class="text-input" style="min-height:36px;padding:4px 8px;font-size:13px;" />
+          <button type="button" id="btnSchedToday" class="btn-secondary" style="min-height:36px;padding:0 8px;font-size:12px;">오늘</button>
+          <button type="button" id="btnSchedNextDay" class="btn-secondary" style="min-height:36px;padding:0 8px;font-size:12px;">내일 ▶</button>
+          <button type="button" id="btnSchedRefresh" class="btn-secondary" style="min-height:36px;padding:0 9px;font-size:12px;">🔄</button>
+        </div>
+        <div style="margin-top:8px;">
+          <input id="scheduleSearchInput" type="search" class="text-input" placeholder="🔍 강사명 · 강의실(예: 601) · 과목 검색" />
+        </div>
+        <div id="scheduleSlotChips" class="floor-chips" style="margin-top:7px;"></div>
+        <div id="scheduleFloorChips" class="floor-chips" style="margin-top:6px;"></div>
+        <div id="scheduleSummaryBar" style="margin-top:8px;font-size:12px;font-weight:700;color:#1E3A8A;"></div>
+      </div>
+
+      <div id="scheduleListContainer"></div>
+
+      <details id="scheduleEmptyRoomsBox" class="card" style="padding:10px;">
+        <summary style="font-size:12.5px;font-weight:800;color:#0F172A;cursor:pointer;">🪑 시간대별 빈 강의실 현황 (터치하여 열기)</summary>
+        <div id="scheduleEmptyRoomsBody" style="margin-top:8px;font-size:12px;color:#334155;">불러오는 중...</div>
+      </details>
+    </section>
   </main>
 
   <!-- 마감실사 하단 고정 제출 바 -->
@@ -233,6 +263,7 @@
     <button type="button" class="nav-btn" data-tab="purchase"><span class="nav-ico">🛒</span><span>구매요청</span></button>
     <button type="button" class="nav-btn" data-tab="fault"><span class="nav-ico">🔧</span><span>고장신고</span></button>
     <button type="button" class="nav-btn" data-tab="stock"><span class="nav-ico">📦</span><span>재고조회</span></button>
+    <button type="button" id="navScheduleBtn" class="nav-btn hidden" data-tab="schedule"><span class="nav-ico">🏫</span><span>수업·강의실</span></button>
   </nav>
 
   <!-- PIN 인증 · 실명 등록 모달 -->
