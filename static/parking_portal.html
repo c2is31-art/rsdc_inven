@@ -39,16 +39,37 @@
       align-items: center;
       gap: 10px;
       font-weight: 800;
-      font-size: 16px;
+      font-size: 15px;
     }
-    .brand-tag {
-      background: #2563EB;
-      color: #FFFFFF;
-      padding: 3px 8px;
+    .brand-bi-logo {
+      height: 28px;
+      width: auto;
+      display: block;
+      object-fit: contain;
+    }
+    @media (min-width: 640px) {
+      .brand-bi-logo {
+        height: 34px;
+      }
+    }
+    .kiosk-bi-banner {
+      background: #0F172A;
+      border: 1px solid #1E3A8A;
+      border-left: 5px solid #2563EB;
       border-radius: 2px;
-      font-size: 11px;
-      font-weight: 900;
-      letter-spacing: 0.5px;
+      padding: 12px 16px;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      color: #FFFFFF;
+    }
+    .kiosk-bi-banner img {
+      height: 36px;
+      width: auto;
+      display: block;
+      object-fit: contain;
     }
     .top-actions {
       display: flex;
@@ -246,8 +267,8 @@
 <body>
   <header class="top-bar">
     <div class="brand">
-      <span class="brand-tag">풍림빌딩</span>
-      <span id="portalTitle">러셀대치 주차등록</span>
+      <img src="/static/icons/russel_daechi_bi.png" alt="러셀 대치학원" class="brand-bi-logo" />
+      <span id="portalTitle">주차등록</span>
     </div>
     <div class="top-actions">
       <span id="wakeStatusPill" class="pill-status">🟡 화면유지 대기</span>
@@ -302,6 +323,13 @@
 
     <!-- 2. 방문객 키오스크 화면 (1시간 전용 · 타 메뉴 없음) -->
     <section id="viewVisitor" class="hidden">
+      <div class="kiosk-bi-banner">
+        <img src="/static/icons/russel_daechi_bi.png" alt="최상위권 수준별 맞춤 단과 러셀 대치학원" />
+        <div style="text-align:right;">
+          <div style="font-size:14px;font-weight:800;color:#93C5FD;">방문객 1시간 무료주차</div>
+          <div style="font-size:11.5px;color:#CBD5E1;">셀프 차량등록 키오스크</div>
+        </div>
+      </div>
       <div class="card" style="border-left:5px solid #2563EB;padding:12px 14px;">
         <div style="font-size:15px;font-weight:800;color:#1E3A8A;">⏱️ 방문객 1시간 무료주차 셀프 등록</div>
         <div style="font-size:12.5px;color:#475569;margin-top:2px;">
