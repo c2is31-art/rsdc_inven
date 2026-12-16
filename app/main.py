@@ -54,7 +54,9 @@ from app.sheets_service import (
     get_my_parking_status,
     get_my_submission_history,
     get_parking_portal_auth_cfg,
+    get_synced_signage_instructors,
     kst_now,
+    match_signage_instructor_name,
     normalize_battery_name,
     normalize_master_df,
     read_ws_df,
@@ -70,10 +72,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.6.2"
-APP_UPDATED_AT = "2026-12-17 00:45 KST"
+APP_VERSION = "v4.6.3"
+APP_UPDATED_AT = "2026-12-17 00:50 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.6.2")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.6.3")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -276,12 +278,19 @@ def verify_auth(req: AuthVerifyRequest):
     in_tok = (req.token or "").strip()
     if (in_pin and in_pin == pk_cfg["instructor_pin"]) or (in_tok and in_tok == pk_cfg["instructor_token"]):
         real_name = _require_real_name(req.user_name, "강사 성함")
+        matched, canon_name, subject = match_signage_instructor_name(real_name)
+        if not matched:
+            raise HTTPException(
+                status_code=403,
+                detail="사이니지 등록 강사 명단에 없는 성함입니다. 과목별 강사 명단에서 선택하시거나 6층 교무기획파트에 문의해 주세요.",
+            )
         return {
             "ok": True,
             "role": "instructor_parking",
             "allowed_ticket": "무한",
             "auth_token": pk_cfg["instructor_token"],
-            "user_name": real_name,
+            "user_name": canon_name,
+            "subject": subject,
             "needs_name": False,
             "ttl_days": 30,
         }
@@ -695,6 +704,12 @@ def serve_parking_portal():
     return FileResponse(str(portal_html), media_type="text/html")
 
 
+@app.get("/api/parking-portal/instructors")
+def parking_portal_instructors(refresh: bool = Query(default=False)):
+    """사이니지 설정(`사이니지_설정`)과 동기화된 과목별 강사 명단을 반환합니다."""
+    return get_synced_signage_instructors(force_refresh=bool(refresh))
+
+
 @app.post("/api/parking-portal/auth")
 def parking_portal_auth(req: ParkingPortalAuthRequest):
     mode = (req.mode or "").strip().lower()
@@ -716,12 +731,19 @@ def parking_portal_auth(req: ParkingPortalAuthRequest):
         if pin != cfg["instructor_pin"]:
             raise HTTPException(status_code=401, detail="강사 주차 공용 PIN 번호가 일치하지 않습니다.")
         real_name = _require_real_name(req.user_name, "강사 성함")
+        matched, canon_name, subject = match_signage_instructor_name(real_name)
+        if not matched:
+            raise HTTPException(
+                status_code=403,
+                detail="사이니지 등록 강사 명단에 없는 성함입니다. 과목별 강사 명단에서 선택하시거나 6층 교무기획파트에 문의해 주세요.",
+            )
         return {
             "ok": True,
             "role": "instructor_parking",
             "allowed_ticket": "무한",
             "auth_token": cfg["instructor_token"],
-            "user_name": real_name,
+            "user_name": canon_name,
+            "subject": subject,
         }
 
     raise HTTPException(status_code=400, detail="지원하지 않는 주차등록 모드입니다. (visitor 또는 instructor)")

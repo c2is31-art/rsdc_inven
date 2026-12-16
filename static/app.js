@@ -102,12 +102,12 @@
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token, userName, role, expiresAt }));
   }
 
-  function redirectToIsolatedParkingPortal(role, token, userName, allowedTicket) {
+  function redirectToIsolatedParkingPortal(role, token, userName, allowedTicket, subject = "") {
     try {
       const ticket = allowedTicket || (role === "instructor_parking" ? "무한" : "1시간");
       localStorage.setItem(
         PARKING_AUTH_STORAGE_KEY,
-        JSON.stringify({ role, token, userName, allowedTicket: ticket })
+        JSON.stringify({ role, token, userName, subject, allowedTicket: ticket })
       );
       saveStoredAuth(token, userName, 30, role);
     } catch {
@@ -1359,6 +1359,22 @@
   // ---------------------------------------------------------------------------
   // Auth Modal & URL Query Handling
   // ---------------------------------------------------------------------------
+  let _signageDatalistLoaded = false;
+  async function loadSignageInstructorDatalist() {
+    if (_signageDatalistLoaded) return;
+    const dl = $("signageInstructorDatalist");
+    if (!dl) return;
+    try {
+      const data = await apiFetch("/api/parking-portal/instructors");
+      if (data && Array.isArray(data.instructors)) {
+        dl.innerHTML = data.instructors.map((it) => `<option value="${esc(it.name)}">${esc(it.subject)}</option>`).join("");
+        _signageDatalistLoaded = true;
+      }
+    } catch {
+      // ignore if offline
+    }
+  }
+
   function openAuthModal(nameOnly = false) {
     state.authModalNameOnly = Boolean(nameOnly && state.authenticated);
     $("authErrorMsg").textContent = "";
@@ -1375,6 +1391,7 @@
     }
     $("authModal").classList.remove("hidden");
     renderQuickNameChips("authQuickNames", "authNameInput");
+    loadSignageInstructorDatalist();
     $("authNameInput").focus();
   }
 
@@ -1410,7 +1427,7 @@
       });
       if (res.role === "instructor_parking" || res.role === "visitor_parking") {
         recordRecentName(res.user_name || uName);
-        redirectToIsolatedParkingPortal(res.role, res.auth_token, res.user_name || uName, res.allowed_ticket);
+        redirectToIsolatedParkingPortal(res.role, res.auth_token, res.user_name || uName, res.allowed_ticket, res.subject || "");
         return;
       }
       state.authToken = res.auth_token;
@@ -1846,7 +1863,7 @@
           body: JSON.stringify({ token: urlToken, user_name: state.userName || "" }),
         });
         if (ver.role === "instructor_parking" || ver.role === "visitor_parking") {
-          redirectToIsolatedParkingPortal(ver.role, ver.auth_token, ver.user_name || state.userName || "", ver.allowed_ticket);
+          redirectToIsolatedParkingPortal(ver.role, ver.auth_token, ver.user_name || state.userName || "", ver.allowed_ticket, ver.subject || "");
           return;
         }
         state.authToken = ver.auth_token;

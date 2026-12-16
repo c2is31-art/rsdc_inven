@@ -60,6 +60,9 @@ SHEET_BIDET_HISTORY = "렌탈_비데점검수리이력"
 SHEET_PARKING_MASTER = "정기주차_차량마스터"
 SHEET_PARKING_REQUESTS = "정기주차_변경요청"
 SHEET_VISITOR_PARKING_LOG = "방문주차_등록이력"
+SHEET_SIGNAGE_CONFIG = "사이니지_설정"
+SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
+_SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 
 PARKING_MASTER_COLUMNS: List[str] = [
     "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
@@ -1656,3 +1659,147 @@ def get_instructor_parking_logs(user_name: str, limit: int = 10) -> List[Dict[st
         return []
     sub = sub.sort_values("등록일시", ascending=False).head(max(1, int(limit)))
     return [{c: str(r.get(c) or "") for c in VISITOR_PARKING_LOG_COLUMNS} for _, r in sub.iterrows()]
+
+
+# -----------------------------------------------------------------------------
+# 사이니지 과목별 강사 명단 동기화 (teacher_subject_map_json 단일 원본 공유)
+# -----------------------------------------------------------------------------
+def _extract_signage_map_from_local_hub() -> Optional[Dict[str, str]]:
+    hub_cfg = WORKSPACE_ROOT / "academy_ops_hub" / "data" / "signage_config.json"
+    if not hub_cfg.is_file():
+        return None
+    try:
+        raw = json.loads(hub_cfg.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            tm_raw = raw.get("teacher_subject_map_json")
+            tm = json.loads(tm_raw) if isinstance(tm_raw, str) else tm_raw
+            if isinstance(tm, dict) and tm:
+                return {str(k).strip(): str(v).strip() for k, v in tm.items() if str(k).strip()}
+    except Exception:
+        pass
+    return None
+
+
+def _extract_signage_map_from_gsheet() -> Optional[Dict[str, str]]:
+    try:
+        bundle = get_google_bundle()
+        if not bundle:
+            return None
+        sh = bundle["sh"]
+        ws = _call_retry(lambda: sh.worksheet(SHEET_SIGNAGE_CONFIG))
+        vals = _call_retry(lambda: ws.get_all_values())
+        if not vals or len(vals) < 2:
+            return None
+        hdr = [str(h).strip() for h in vals[0]]
+        k_idx = hdr.index("설정키") if "설정키" in hdr else 0
+        v_idx = hdr.index("설정값") if "설정값" in hdr else 1
+        for row in vals[1:]:
+            if len(row) > max(k_idx, v_idx) and str(row[k_idx]).strip() == "teacher_subject_map_json":
+                tm = json.loads(str(row[v_idx]))
+                if isinstance(tm, dict) and tm:
+                    return {str(k).strip(): str(v).strip() for k, v in tm.items() if str(k).strip()}
+    except Exception:
+        pass
+    return None
+
+
+def _extract_signage_map_from_bundled_json() -> Dict[str, str]:
+    if not SIGNAGE_INSTRUCTORS_FALLBACK_FILE.is_file():
+        return {}
+    try:
+        raw = json.loads(SIGNAGE_INSTRUCTORS_FALLBACK_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip()}
+    except Exception:
+        pass
+    return {}
+
+
+def get_synced_signage_instructors(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    사이니지 설정(`사이니지_설정` 시트 / `signage_config.json` / 번들 스냅샷)에서
+    과목별 강사 리스트를 동기화해 반환합니다. (5분 캐시)
+    """
+    now_ts = time.time()
+    cached = _SIGNAGE_TEACHER_CACHE.get("payload")
+    if not force_refresh and cached is not None and (now_ts - float(_SIGNAGE_TEACHER_CACHE.get("ts") or 0.0) < 300.0):
+        return cached
+
+    source = "ops_hub_local"
+    teacher_map = _extract_signage_map_from_local_hub()
+    if not teacher_map:
+        source = "google_sheets"
+        teacher_map = _extract_signage_map_from_gsheet()
+    if not teacher_map:
+        source = "bundled_snapshot"
+        teacher_map = _extract_signage_map_from_bundled_json()
+
+    subject_order = ["국어", "수학", "영어", "통합사회", "통합과학", "인문논술", "수리논술", "논술"]
+    by_subject: Dict[str, List[str]] = {}
+    for t_name, subj in sorted(teacher_map.items(), key=lambda kv: (kv[1], kv[0])):
+        s_clean = str(subj or "기타").strip() or "기타"
+        by_subject.setdefault(s_clean, []).append(t_name)
+
+    subjects = [s for s in subject_order if s in by_subject] + [
+        s for s in sorted(by_subject.keys()) if s not in subject_order
+    ]
+    ordered_instructors: List[Dict[str, str]] = []
+    for subj in subjects:
+        for t_name in sorted(by_subject[subj]):
+            ordered_instructors.append({"name": t_name, "subject": subj})
+
+    payload = {
+        "ok": True,
+        "source": source,
+        "count": len(teacher_map),
+        "teacher_map": teacher_map,
+        "subjects": subjects,
+        "by_subject": {s: sorted(by_subject[s]) for s in subjects},
+        "instructors": ordered_instructors,
+    }
+    _SIGNAGE_TEACHER_CACHE["ts"] = now_ts
+    _SIGNAGE_TEACHER_CACHE["payload"] = payload
+    return payload
+
+
+def _strip_instructor_honorific(name: str) -> str:
+    s = re.sub(r"\s+", "", str(name or "").strip())
+    s = re.sub(r"(선생님|강사님|강사|T|t)$", "", s)
+    return s
+
+
+def match_signage_instructor_name(raw_name: str) -> Tuple[bool, str, str]:
+    """
+    입력된 강사명을 사이니지 과목별 강사 리스트와 매칭합니다.
+    - '배기은/최우택' 슬래시 표기, '미친국어(이현호)' 괄호 실명, 끝 'T'/'선생님' 변형 모두 지원합니다.
+    Returns: (matched, canonical_name, subject)
+    """
+    clean_in = _strip_instructor_honorific(raw_name)
+    if len(clean_in) < 2:
+        return False, "", ""
+
+    data = get_synced_signage_instructors()
+    t_map: Dict[str, str] = data.get("teacher_map") or {}
+    if not t_map:
+        return False, "", ""
+
+    # 1. 정확 일치 (공백 제거/호칭 제거 비교)
+    for k, subj in t_map.items():
+        if _strip_instructor_honorific(k) == clean_in or k.strip() == str(raw_name or "").strip():
+            return True, k, subj
+
+    # 2. '/' 병기 또는 '()' 내부 실명 별칭 일치 (예: '배기은/최우택' -> '배기은', '미친국어(이현호)' -> '이현호')
+    for k, subj in t_map.items():
+        aliases = set()
+        m_par = re.match(r"^([^()]+)\(([^()]+)\)$", k.strip())
+        if m_par:
+            aliases.add(_strip_instructor_honorific(m_par.group(1)))
+            aliases.add(_strip_instructor_honorific(m_par.group(2)))
+        for part in re.split(r"[/·,]", k):
+            c_part = _strip_instructor_honorific(part)
+            if len(c_part) >= 2:
+                aliases.add(c_part)
+        if clean_in in aliases:
+            return True, k, subj
+
+    return False, "", ""

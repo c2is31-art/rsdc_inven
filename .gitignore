@@ -21,8 +21,10 @@ ENV/
 env/
 
 # 로컬 실행 데이터, 업로드 이미지, 백업 및 로그
-data/
-data/backups/
+/data/
+/data/backups/
+!app/data/
+!app/data/signage_instructors.json
 static/uploads/*
 !static/uploads/.gitkeep
 *.log

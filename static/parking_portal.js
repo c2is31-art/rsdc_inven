@@ -8,12 +8,14 @@
     role: "",
     token: "",
     userName: "",
+    subject: "",
     allowedTicket: "",
     loginMode: "visitor",
     forcedPathMode: "",
     visitorDigits: "",
     wakeLock: null,
     resetTimer: null,
+    signageRoster: { subjects: [], by_subject: {}, instructors: [] },
   };
 
   function $(id) {
@@ -142,7 +144,8 @@
 
     if (state.role === "instructor_parking") {
       $("portalTitle").textContent = "강사 전용 무한 주차등록";
-      $("instructorWelcome").textContent = `👨‍🏫 ${state.userName || "강사"}님 · 무한 주차등록`;
+      const subjTag = state.subject ? ` (${state.subject})` : "";
+      $("instructorWelcome").textContent = `👨‍🏫 ${state.userName || "강사"}님${subjTag} · 무한 주차등록`;
       $("viewInstructor").classList.remove("hidden");
       $("btnInstructorLogout").classList.remove("hidden");
       loadInstructorLogs();
@@ -184,11 +187,13 @@
       state.role = res.role;
       state.token = res.auth_token;
       state.userName = res.user_name;
+      state.subject = res.subject || "";
       state.allowedTicket = res.allowed_ticket;
       saveAuth({
         role: res.role,
         token: res.auth_token,
         userName: res.user_name,
+        subject: res.subject || "",
         allowedTicket: res.allowed_ticket,
       });
       $("loginPinInput").value = "";
@@ -473,6 +478,47 @@
     }
   }
 
+  function renderInstructorSelectOptions(selectedSubject = "전체") {
+    const sel = $("loginInstructorSelect");
+    const dl = $("portalInstructorDatalist");
+    if (!sel) return;
+    const roster = state.signageRoster || { by_subject: {}, instructors: [] };
+    let list = [];
+    if (selectedSubject && selectedSubject !== "전체" && roster.by_subject && roster.by_subject[selectedSubject]) {
+      list = roster.by_subject[selectedSubject].map((nm) => ({ name: nm, subject: selectedSubject }));
+    } else {
+      list = roster.instructors || [];
+    }
+    const opts = ['<option value="">-- 강사 선택 (또는 아래 직접 입력) --</option>'].concat(
+      list.map((it) => `<option value="${esc(it.name)}">${esc(it.name)} (${esc(it.subject)})</option>`)
+    );
+    sel.innerHTML = opts.join("");
+    if (dl) {
+      dl.innerHTML = (roster.instructors || []).map((it) => `<option value="${esc(it.name)}">${esc(it.subject)}</option>`).join("");
+    }
+  }
+
+  async function loadSignageInstructorRoster() {
+    try {
+      const data = await apiJson("/api/parking-portal/instructors", { method: "GET" });
+      if (data && data.ok) {
+        state.signageRoster = data;
+        const subjSel = $("loginInstructorSubject");
+        if (subjSel) {
+          const opts = ['<option value="전체">전체 과목 (' + (data.count || 0) + '명)</option>'].concat(
+            (data.subjects || []).map(
+              (s) => `<option value="${esc(s)}">${esc(s)} (${(data.by_subject && data.by_subject[s] ? data.by_subject[s].length : 0)}명)</option>`
+            )
+          );
+          subjSel.innerHTML = opts.join("");
+        }
+        renderInstructorSelectOptions("전체");
+      }
+    } catch {
+      // keep manual input usable even if offline
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 초기화
   // ---------------------------------------------------------------------------
@@ -503,9 +549,24 @@
         state.role = stored.role;
         state.token = stored.token;
         state.userName = stored.userName;
+        state.subject = stored.subject || "";
         state.allowedTicket = stored.allowedTicket;
       }
     }
+
+    if ($("loginInstructorSubject")) {
+      $("loginInstructorSubject").addEventListener("change", (e) => {
+        renderInstructorSelectOptions(e.target.value);
+      });
+    }
+    if ($("loginInstructorSelect")) {
+      $("loginInstructorSelect").addEventListener("change", (e) => {
+        if (e.target.value) {
+          $("loginInstructorName").value = e.target.value;
+        }
+      });
+    }
+    loadSignageInstructorRoster();
 
     $("btnModeVisitor").addEventListener("click", () => setLoginMode("visitor"));
     $("btnModeInstructor").addEventListener("click", () => setLoginMode("instructor"));

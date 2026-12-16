@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.6.2 · 2026-12-17 00:45 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.6.3 · 2026-12-17 00:50 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -240,8 +240,9 @@
     <div class="modal-card">
       <h3 id="authModalTitle" style="margin:0 0 6px;font-size:16px;">🔐 직원 · 조교 · 강사 로그인</h3>
       <p id="authModalDesc" style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>강사 전용 PIN 입력 시 <b>차량조회 · 무한 주차등록 화면</b>으로만 바로 진입합니다.</p>
-      <label class="field-label" for="authNameInput">본인 실명 (필수)</label>
-      <input id="authNameInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+      <label class="field-label" for="authNameInput">본인 실명 (필수 · 강사는 사이니지 등록 성함)</label>
+      <input id="authNameInput" type="text" list="signageInstructorDatalist" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+      <datalist id="signageInstructorDatalist"></datalist>
       <div id="authQuickNames" class="quick-name-bar hidden"></div>
       <div id="authPinWrap">
         <label class="field-label" for="authPinInput">현장 · 강사 전용 PIN 번호</label>

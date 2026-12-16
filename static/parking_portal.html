@@ -271,8 +271,23 @@
       </div>
 
       <div id="instructorNameWrap" class="hidden">
-        <label class="field-label" for="loginInstructorName">강사 성함 (필수)</label>
-        <input id="loginInstructorName" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+        <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:8px;">
+          <div>
+            <label class="field-label" for="loginInstructorSubject">과목 선택 (사이니지 연동)</label>
+            <select id="loginInstructorSubject" class="text-input">
+              <option value="전체">전체 과목</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="loginInstructorSelect">강사 명단에서 선택</label>
+            <select id="loginInstructorSelect" class="text-input">
+              <option value="">명단 로딩 중...</option>
+            </select>
+          </div>
+        </div>
+        <label class="field-label" for="loginInstructorName">강사 성함 (직접 입력 또는 선택 · 필수)</label>
+        <input id="loginInstructorName" type="text" list="portalInstructorDatalist" class="text-input" placeholder="강사 성함 검색 또는 선택 (예: 강민철)" />
+        <datalist id="portalInstructorDatalist"></datalist>
       </div>
 
       <label class="field-label" for="loginPinInput">전용 PIN 번호</label>
