@@ -3,6 +3,7 @@
   "use strict";
 
   const AUTH_STORAGE_KEY = "rsdc_auth_v1";
+  const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
   const IDB_NAME = "rsdc_offline_db";
@@ -96,9 +97,33 @@
     }
   }
 
-  function saveStoredAuth(token, userName, ttlDays = 30) {
+  function saveStoredAuth(token, userName, ttlDays = 30, role = "staff") {
     const expiresAt = Date.now() + ttlDays * 24 * 60 * 60 * 1000;
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token, userName, expiresAt }));
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token, userName, role, expiresAt }));
+  }
+
+  function redirectToIsolatedParkingPortal(role, token, userName, allowedTicket) {
+    try {
+      const ticket = allowedTicket || (role === "instructor_parking" ? "무한" : "1시간");
+      localStorage.setItem(
+        PARKING_AUTH_STORAGE_KEY,
+        JSON.stringify({ role, token, userName, allowedTicket: ticket })
+      );
+      saveStoredAuth(token, userName, 30, role);
+    } catch {
+      // ignore storage errors
+    }
+    const headerEl = document.querySelector("header.app-header");
+    const mainEl = document.querySelector("main.main-container");
+    const navEl = document.querySelector("nav.bottom-nav");
+    const auditBar = $("stickyAuditSubmitBar");
+    const authModal = $("authModal");
+    if (headerEl) headerEl.classList.add("hidden");
+    if (mainEl) mainEl.classList.add("hidden");
+    if (navEl) navEl.classList.add("hidden");
+    if (auditBar) auditBar.classList.add("hidden");
+    if (authModal) authModal.classList.add("hidden");
+    window.location.replace(role === "instructor_parking" ? "/parking/instructor" : "/parking/visitor");
   }
 
   function composeTotal(item, val) {
@@ -1344,8 +1369,8 @@
       $("authModalDesc").innerHTML = "전용 토큰 인증이 확인되었습니다. 마감실사 · 구매요청 · 고장신고에 기록될 <b>본인 실명</b>을 입력해 주세요. (30일 유지)";
       $("authPinWrap").classList.add("hidden");
     } else {
-      $("authModalTitle").textContent = "🔐 조교 · 직원 현장 인증";
-      $("authModalDesc").innerHTML = "마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.";
+      $("authModalTitle").textContent = "🔐 직원 · 조교 · 강사 로그인";
+      $("authModalDesc").innerHTML = "마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>강사 전용 PIN 입력 시 <b>차량조회 · 무한 주차등록 화면</b>으로만 바로 진입합니다.";
       $("authPinWrap").classList.remove("hidden");
     }
     $("authModal").classList.remove("hidden");
@@ -1383,10 +1408,15 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pin, user_name: uName }),
       });
+      if (res.role === "instructor_parking" || res.role === "visitor_parking") {
+        recordRecentName(res.user_name || uName);
+        redirectToIsolatedParkingPortal(res.role, res.auth_token, res.user_name || uName, res.allowed_ticket);
+        return;
+      }
       state.authToken = res.auth_token;
       state.userName = uName;
       state.authenticated = true;
-      saveStoredAuth(res.auth_token, uName, 30);
+      saveStoredAuth(res.auth_token, uName, 30, res.role || "staff");
       recordRecentName(uName);
       $("authModal").classList.add("hidden");
       await loadBootstrap();
@@ -1734,6 +1764,17 @@
   // Boot
   // ---------------------------------------------------------------------------
   async function init() {
+    const earlyStored = loadStoredAuth();
+    if (earlyStored && earlyStored.token && (earlyStored.role === "instructor_parking" || earlyStored.role === "visitor_parking")) {
+      redirectToIsolatedParkingPortal(
+        earlyStored.role,
+        earlyStored.token,
+        earlyStored.userName || "",
+        earlyStored.role === "instructor_parking" ? "무한" : "1시간"
+      );
+      return;
+    }
+
     setupPWA();
 
     document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -1804,9 +1845,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: urlToken, user_name: state.userName || "" }),
         });
+        if (ver.role === "instructor_parking" || ver.role === "visitor_parking") {
+          redirectToIsolatedParkingPortal(ver.role, ver.auth_token, ver.user_name || state.userName || "", ver.allowed_ticket);
+          return;
+        }
         state.authToken = ver.auth_token;
         state.userName = isValidRealName(ver.user_name) ? ver.user_name : (isValidRealName(state.userName) ? state.userName : "");
-        saveStoredAuth(ver.auth_token, state.userName, 30);
+        saveStoredAuth(ver.auth_token, state.userName, 30, ver.role || "staff");
       } catch {
         // invalid URL token ignored
       }

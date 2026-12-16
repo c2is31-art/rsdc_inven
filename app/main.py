@@ -25,6 +25,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import sheets_service
+from app.poonglim_adapter import (
+    apply_parking_ticket_poonglim,
+    extract_last4,
+    lookup_vehicle_poonglim,
+    normalize_plate as normalize_parking_plate,
+)
 from app.product_parser import parse_product_input
 from app.sheets_service import (
     DEFAULT_STORAGE_LOCATION,
@@ -40,15 +46,19 @@ from app.sheets_service import (
     append_ws_row,
     build_bootstrap_payload,
     check_and_send_audit_reminder_cloud,
+    check_visitor_parking_duplicate_today,
     format_tickets_list,
     get_expected_auth_cfg,
+    get_instructor_parking_logs,
     get_kst_now,
     get_my_parking_status,
     get_my_submission_history,
+    get_parking_portal_auth_cfg,
     kst_now,
     normalize_battery_name,
     normalize_master_df,
     read_ws_df,
+    record_visitor_parking_log,
     save_uploaded_photo,
     search_master_stock_matches,
     send_dooray_message,
@@ -60,10 +70,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.5.3"
-APP_UPDATED_AT = "2026-12-13 16:30 KST"
+APP_VERSION = "v4.6.2"
+APP_UPDATED_AT = "2026-12-17 00:45 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.5.3")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.6.2")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -127,6 +137,30 @@ class ParkingChangeRequest(BaseModel):
     old_plate_last4: str = ""
     new_plate: str
     reason: str = ""
+
+
+class ParkingPortalAuthRequest(BaseModel):
+    mode: str = "visitor"  # "visitor" | "instructor"
+    pin: str = ""
+    user_name: str = ""
+
+
+class ParkingPortalUnlockRequest(BaseModel):
+    pin: str = ""
+
+
+class ParkingPortalLookupRequest(BaseModel):
+    plate_last4: str = ""
+    user_name: str = ""
+
+
+class ParkingPortalRegisterRequest(BaseModel):
+    plate: str = ""
+    plate_last4: str = ""
+    ticket_type: str = ""
+    car_key: str = ""
+    user_name: str = ""
+    note: str = ""
 
 
 GENERIC_PLACEHOLDER_NAMES = {
@@ -230,11 +264,38 @@ def verify_auth(req: AuthVerifyRequest):
         needs_name = len(uname) < 2 or uname.lower() in GENERIC_PLACEHOLDER_NAMES
         return {
             "ok": True,
+            "role": "staff",
             "auth_token": exp_tok,
             "user_name": "" if needs_name else uname,
             "needs_name": needs_name,
             "ttl_days": 30,
         }
+
+    pk_cfg = get_parking_portal_auth_cfg()
+    in_pin = (req.pin or "").strip()
+    in_tok = (req.token or "").strip()
+    if (in_pin and in_pin == pk_cfg["instructor_pin"]) or (in_tok and in_tok == pk_cfg["instructor_token"]):
+        real_name = _require_real_name(req.user_name, "강사 성함")
+        return {
+            "ok": True,
+            "role": "instructor_parking",
+            "allowed_ticket": "무한",
+            "auth_token": pk_cfg["instructor_token"],
+            "user_name": real_name,
+            "needs_name": False,
+            "ttl_days": 30,
+        }
+    if (in_pin and in_pin == pk_cfg["visitor_pin"]) or (in_tok and in_tok == pk_cfg["visitor_token"]):
+        return {
+            "ok": True,
+            "role": "visitor_parking",
+            "allowed_ticket": "1시간",
+            "auth_token": pk_cfg["visitor_token"],
+            "user_name": "방문객 키오스크",
+            "needs_name": False,
+            "ttl_days": 30,
+        }
+
     raise HTTPException(status_code=401, detail="PIN 번호 또는 현장 토큰이 일치하지 않습니다.")
 
 
@@ -578,3 +639,260 @@ async def submit_ticket(
         "asset_note": asset_note,
         "message": f"고장 신고 접수 완료 ({tid} · {msg_t})",
     }
+
+
+# -----------------------------------------------------------------------------
+# 전용 주차등록 포털 (방문객 1시간 키오스크 · 강사 무한 전용 · 타 메뉴 완전 격리)
+# -----------------------------------------------------------------------------
+def _resolve_parking_portal_role(request: Request, token_q: str = "") -> Tuple[str, str]:
+    raw_tok = (request.headers.get("X-RSDC-Parking-Auth") or token_q or "").strip()
+    if not raw_tok:
+        raise HTTPException(status_code=401, detail="주차등록 전용 계정 인증이 필요합니다.")
+    cfg = get_parking_portal_auth_cfg()
+    if raw_tok == cfg["visitor_token"]:
+        return "visitor_parking", "1시간"
+    if raw_tok == cfg["instructor_token"]:
+        return "instructor_parking", "무한"
+    raise HTTPException(status_code=401, detail="유효하지 않거나 만료된 주차등록 인증 토큰입니다.")
+
+
+def _alert_dooray_instructor_parking_error(
+    instructor_name: str,
+    plate: str,
+    plate_last4: str,
+    stage: str,
+    reason: str,
+) -> bool:
+    """강사 주차 조회/등록 중 오류 발생 시 두레이 웹훅으로 강사 성함 및 차량번호 알럿을 즉시 발송합니다."""
+    inst_nm = (instructor_name or "").strip() or "강사(이름미확인)"
+    plate_disp = (plate or "").strip() or (plate_last4 or "미확인")
+    last4_disp = (plate_last4 or "").strip() or "-"
+    try:
+        ok_d, _ = send_dooray_message(
+            title=f"🚨 [강사 주차등록 오류] {inst_nm} 강사님 · 차량 {plate_disp}",
+            body=(
+                f"- **강사 성함:** `{inst_nm}`\n"
+                f"- **차량번호:** `{plate_disp}` (뒷4자리 `{last4_disp}`)\n"
+                f"- **오류 단계:** `{stage}`\n"
+                f"- **오류 사유:** {reason or '풍림 주차웹 처리 오류'}\n"
+                f"- **발생 시각:** `{get_kst_now()} KST`\n"
+                "- 풍림 주차등록 사이트에서 해당 강사님 차량의 무한(종일) 주차 여부를 수동 확인해 주세요."
+            ),
+            color="#DC2626",
+        )
+        return bool(ok_d)
+    except Exception:
+        return False
+
+
+@app.get("/parking")
+@app.get("/parking/visitor")
+@app.get("/parking/instructor")
+def serve_parking_portal():
+    portal_html = STATIC_DIR / "parking_portal.html"
+    if not portal_html.is_file():
+        return JSONResponse({"error": "static/parking_portal.html not found"}, status_code=404)
+    return FileResponse(str(portal_html), media_type="text/html")
+
+
+@app.post("/api/parking-portal/auth")
+def parking_portal_auth(req: ParkingPortalAuthRequest):
+    mode = (req.mode or "").strip().lower()
+    pin = (req.pin or "").strip()
+    cfg = get_parking_portal_auth_cfg()
+
+    if mode == "visitor":
+        if pin != cfg["visitor_pin"]:
+            raise HTTPException(status_code=401, detail="방문객 주차 키오스크 PIN 번호가 일치하지 않습니다.")
+        return {
+            "ok": True,
+            "role": "visitor_parking",
+            "allowed_ticket": "1시간",
+            "auth_token": cfg["visitor_token"],
+            "user_name": "방문객 키오스크",
+        }
+
+    if mode == "instructor":
+        if pin != cfg["instructor_pin"]:
+            raise HTTPException(status_code=401, detail="강사 주차 공용 PIN 번호가 일치하지 않습니다.")
+        real_name = _require_real_name(req.user_name, "강사 성함")
+        return {
+            "ok": True,
+            "role": "instructor_parking",
+            "allowed_ticket": "무한",
+            "auth_token": cfg["instructor_token"],
+            "user_name": real_name,
+        }
+
+    raise HTTPException(status_code=400, detail="지원하지 않는 주차등록 모드입니다. (visitor 또는 instructor)")
+
+
+@app.post("/api/parking-portal/unlock")
+def parking_portal_unlock(req: ParkingPortalUnlockRequest):
+    exp_pin, _ = get_expected_auth_cfg()
+    if (req.pin or "").strip() != exp_pin:
+        raise HTTPException(status_code=401, detail="관리자(조교·직원) PIN이 일치하지 않습니다.")
+    return {"ok": True, "message": "키오스크 잠금이 해제되었습니다."}
+
+
+@app.post("/api/parking-portal/lookup")
+def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request):
+    role, allowed_ticket = _resolve_parking_portal_role(request)
+    last4 = extract_last4(req.plate_last4)
+    if len(last4) != 4:
+        raise HTTPException(status_code=400, detail="차량번호 뒷자리 숫자 4자리를 입력해 주세요.")
+
+    try:
+        lookup_res = lookup_vehicle_poonglim(req.plate_last4)
+    except Exception as exc:
+        lookup_res = {
+            "ok": False,
+            "mode": "error",
+            "vehicles": [],
+            "message": f"차량 조회 중 예외 발생: {exc}",
+        }
+
+    if role == "instructor_parking" and (
+        not lookup_res.get("ok")
+        or (lookup_res.get("mode") == "http_direct" and not (lookup_res.get("vehicles") or []))
+    ):
+        _alert_dooray_instructor_parking_error(
+            instructor_name=req.user_name or "강사",
+            plate=req.plate_last4,
+            plate_last4=last4,
+            stage="차량조회",
+            reason=str(lookup_res.get("message") or "입차 차량 조회 실패"),
+        )
+
+    dup_info = None
+    already_today = False
+    if role == "visitor_parking":
+        already_today, dup_info = check_visitor_parking_duplicate_today(
+            req.plate_last4, account_type="방문객"
+        )
+
+    out_msg = str(lookup_res.get("message") or "")
+    if role == "visitor_parking" and not lookup_res.get("ok"):
+        out_msg = "차량 조회 중 오류가 발생했습니다. 6층 데스크에 문의해주세요."
+
+    return {
+        "ok": bool(lookup_res.get("ok")),
+        "role": role,
+        "allowed_ticket": allowed_ticket,
+        "mode": lookup_res.get("mode"),
+        "vehicles": lookup_res.get("vehicles") or [],
+        "already_registered_today": already_today,
+        "duplicate_info": dup_info,
+        "message": out_msg,
+    }
+
+
+@app.post("/api/parking-portal/register")
+def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request):
+    role, allowed_ticket = _resolve_parking_portal_role(request)
+    req_ticket = (req.ticket_type or "").strip()
+    if req_ticket != allowed_ticket:
+        raise HTTPException(
+            status_code=403,
+            detail=f"권한 오류: 현재 계정은 '{allowed_ticket}' 권종만 등록할 수 있습니다.",
+        )
+
+    raw_plate = normalize_parking_plate(req.plate)
+    last4 = extract_last4(req.plate_last4 or raw_plate)
+    if len(last4) != 4:
+        raise HTTPException(status_code=400, detail="차량번호 숫자 4자리를 정확히 입력해 주세요.")
+
+    if role == "visitor_parking":
+        is_dup, dup_row = check_visitor_parking_duplicate_today(raw_plate or last4, account_type="방문객")
+        if is_dup:
+            prev_time = (dup_row or {}).get("등록일시", "")
+            raise HTTPException(
+                status_code=409,
+                detail=f"금일 이미 1시간 무료주차가 등록된 차량입니다. ({prev_time}) 추가 주차는 6층 데스크에 문의해주세요.",
+            )
+        account_label = "방문객"
+        actor_name = (req.user_name or "").strip() or "방문객(키오스크)"
+    else:
+        actor_name = _require_real_name(req.user_name, "강사 성함")
+        account_label = "강사"
+
+    try:
+        apply_res = apply_parking_ticket_poonglim(
+            plate=raw_plate or last4,
+            plate_last4=last4,
+            ticket_type=allowed_ticket,
+            role=role,
+            user_name=actor_name,
+            car_key=req.car_key,
+        )
+    except Exception as exc:
+        apply_res = {
+            "ok": False,
+            "sync_status": "연동실패",
+            "message": f"주차등록 처리 예외: {exc}",
+        }
+
+    if not apply_res.get("ok"):
+        err_reason = str(apply_res.get("message") or "풍림 주차등록 연동 실패")
+        record_visitor_parking_log(
+            account_type=account_label,
+            user_name=actor_name,
+            plate_last4=last4,
+            plate=raw_plate or last4,
+            ticket_type=allowed_ticket,
+            sync_status=str(apply_res.get("sync_status") or "연동실패"),
+            note=err_reason,
+        )
+        if role == "instructor_parking":
+            _alert_dooray_instructor_parking_error(
+                instructor_name=actor_name,
+                plate=raw_plate or last4,
+                plate_last4=last4,
+                stage="무한주차 등록",
+                reason=err_reason,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"강사 주차등록 처리 중 오류가 발생했습니다. 담당자에게 두레이 알림이 발송되었습니다. ({err_reason})",
+            )
+        raise HTTPException(
+            status_code=502,
+            detail="주차 처리 중 오류가 발생했습니다. 6층 데스크에 문의해주세요.",
+        )
+
+    sync_status = str(apply_res.get("sync_status") or "연동완료")
+    ok_log, msg_log, saved_row = record_visitor_parking_log(
+        account_type=account_label,
+        user_name=actor_name,
+        plate_last4=last4,
+        plate=raw_plate or last4,
+        ticket_type=allowed_ticket,
+        sync_status=sync_status,
+        note=(req.note or "").strip(),
+    )
+    return {
+        "ok": bool(ok_log),
+        "log_id": saved_row.get("등록ID"),
+        "role": role,
+        "account_type": account_label,
+        "user_name": actor_name,
+        "plate": saved_row.get("차량번호"),
+        "plate_last4": last4,
+        "ticket_type": allowed_ticket,
+        "sync_status": sync_status,
+        "registered_at": saved_row.get("등록일시"),
+        "message": f"[{allowed_ticket}] 주차 등록이 완료되었습니다. ({saved_row.get('차량번호')} · {msg_log})",
+    }
+
+
+@app.get("/api/parking-portal/my-logs")
+def parking_portal_my_logs(
+    request: Request,
+    name: str = Query(default=""),
+    limit: int = Query(default=10, ge=1, le=30),
+):
+    role, _ = _resolve_parking_portal_role(request)
+    if role != "instructor_parking":
+        raise HTTPException(status_code=403, detail="강사 전용 계정에서만 본인 등록 이력을 조회할 수 있습니다.")
+    real_nm = _require_real_name(name, "강사 성함")
+    return {"ok": True, "logs": get_instructor_parking_logs(real_nm, limit=limit)}

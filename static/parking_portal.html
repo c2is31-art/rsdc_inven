@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>러셀대치 주차등록 전용 포털</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background: #F1F5F9;
+      color: #0F172A;
+      font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', -apple-system, BlinkMacSystemFont, sans-serif;
+      overscroll-behavior: none;
+    }
+    .hidden { display: none !important; }
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 10px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 3px solid #2563EB;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+    }
+    .brand-tag {
+      background: #2563EB;
+      color: #FFFFFF;
+      padding: 3px 8px;
+      border-radius: 2px;
+      font-size: 11px;
+      font-weight: 900;
+      letter-spacing: 0.5px;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill-status {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 2px;
+      background: #1E293B;
+      color: #E2E8F0;
+      border: 1px solid #334155;
+    }
+    .btn-mini {
+      background: #1E293B;
+      color: #FFFFFF;
+      border: 1px solid #475569;
+      border-radius: 2px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .container {
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    .card {
+      background: #FFFFFF;
+      border: 1px solid #CBD5E1;
+      border-radius: 2px;
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+    }
+    .btn-primary {
+      width: 100%;
+      min-height: 52px;
+      background: #1E3A8A;
+      color: #FFFFFF;
+      border: none;
+      border-radius: 2px;
+      font-size: 17px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .btn-primary.green { background: #15803D; }
+    .btn-primary.blue { background: #2563EB; }
+    .btn-secondary {
+      width: 100%;
+      min-height: 44px;
+      background: #F8FAFC;
+      color: #0F172A;
+      border: 1px solid #CBD5E1;
+      border-radius: 2px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .field-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #334155;
+      margin: 10px 0 5px;
+    }
+    .text-input {
+      width: 100%;
+      min-height: 46px;
+      padding: 10px 12px;
+      font-size: 16px;
+      font-weight: 700;
+      border: 1.5px solid #CBD5E1;
+      border-radius: 2px;
+      background: #FFFFFF;
+      color: #0F172A;
+    }
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .mode-btn {
+      min-height: 46px;
+      border: 1.5px solid #CBD5E1;
+      border-radius: 2px;
+      background: #F8FAFC;
+      color: #475569;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: #1E3A8A;
+      border-color: #1E3A8A;
+      color: #FFFFFF;
+    }
+    .plate-display {
+      background: #0F172A;
+      color: #F8FAFC;
+      border-radius: 2px;
+      border: 2px solid #2563EB;
+      padding: 16px;
+      text-align: center;
+      font-size: 40px;
+      font-weight: 900;
+      letter-spacing: 12px;
+      margin-bottom: 12px;
+      min-height: 78px;
+    }
+    .keypad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .key-btn {
+      min-height: 62px;
+      background: #FFFFFF;
+      border: 1.5px solid #CBD5E1;
+      border-radius: 2px;
+      font-size: 24px;
+      font-weight: 800;
+      color: #0F172A;
+      cursor: pointer;
+      user-select: none;
+    }
+    .key-btn:active { background: #DBEAFE; border-color: #2563EB; }
+    .key-btn.action { background: #F1F5F9; font-size: 15px; color: #334155; }
+    .vehicle-item {
+      border: 1.5px solid #93C5FD;
+      background: #EFF6FF;
+      border-radius: 2px;
+      padding: 14px;
+      margin-bottom: 10px;
+    }
+    .overlay-full {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(15, 23, 42, 0.92);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .overlay-box {
+      width: 100%;
+      max-width: 480px;
+      background: #FFFFFF;
+      border-radius: 2px;
+      border-top: 6px solid #16A34A;
+      padding: 28px 22px;
+      text-align: center;
+    }
+    .overlay-box.warn { border-top-color: #DC2626; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 380px;
+      background: #FFFFFF;
+      border-radius: 2px;
+      padding: 18px;
+      border: 1px solid #CBD5E1;
+    }
+    .log-row {
+      padding: 8px 0;
+      border-bottom: 1px solid #E2E8F0;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .err-txt {
+      color: #DC2626;
+      font-size: 13px;
+      font-weight: 800;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <span class="brand-tag">풍림빌딩</span>
+      <span id="portalTitle">러셀대치 주차등록</span>
+    </div>
+    <div class="top-actions">
+      <span id="wakeStatusPill" class="pill-status">🟡 화면유지 대기</span>
+      <button type="button" id="btnFullscreen" class="btn-mini">⛶ 전체화면</button>
+      <button type="button" id="btnAdminUnlock" class="btn-mini hidden">🔒 관리자</button>
+      <button type="button" id="btnInstructorLogout" class="btn-mini hidden">로그아웃</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 1. 로그인 화면 -->
+    <section id="viewLogin" class="card">
+      <h2 id="loginHeading" style="margin:0 0 6px;font-size:19px;">🚗 주차등록 전용 로그인</h2>
+      <p id="loginDesc" style="margin:0 0 12px;font-size:13px;color:#475569;">
+        사용 목적에 따라 전용 계정으로 접속합니다. 허용된 주차 권종 외 다른 기능은 노출되지 않습니다.
+      </p>
+
+      <div id="modeSwitchWrap" class="mode-switch">
+        <button type="button" id="btnModeVisitor" class="mode-btn active">🏫 방문객 키오스크 (1시간)</button>
+        <button type="button" id="btnModeInstructor" class="mode-btn">👨‍🏫 강사 전용 (무한)</button>
+      </div>
+
+      <div id="instructorNameWrap" class="hidden">
+        <label class="field-label" for="loginInstructorName">강사 성함 (필수)</label>
+        <input id="loginInstructorName" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
+      </div>
+
+      <label class="field-label" for="loginPinInput">전용 PIN 번호</label>
+      <input id="loginPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="방문객(1111) 또는 강사 공용 PIN 입력" />
+
+      <div id="loginError" class="err-txt"></div>
+
+      <div style="margin-top:14px;">
+        <button type="button" id="btnPortalLogin" class="btn-primary">🔐 주차등록 화면 진입</button>
+      </div>
+    </section>
+
+    <!-- 2. 방문객 키오스크 화면 (1시간 전용 · 타 메뉴 없음) -->
+    <section id="viewVisitor" class="hidden">
+      <div class="card" style="border-left:5px solid #2563EB;padding:12px 14px;">
+        <div style="font-size:15px;font-weight:800;color:#1E3A8A;">⏱️ 방문객 1시간 무료주차 셀프 등록</div>
+        <div style="font-size:12.5px;color:#475569;margin-top:2px;">
+          차량번호 <b>뒷자리 숫자 4자리</b>를 누르고 조회 후 <b>[1시간 무료주차 등록]</b>을 눌러주세요. (동일 차량 1일 1회)
+        </div>
+      </div>
+
+      <div class="card">
+        <div id="visitorPlateDisplay" class="plate-display">_ _ _ _</div>
+
+        <div id="visitorKeypad" class="keypad-grid">
+          <button type="button" class="key-btn" data-key="1">1</button>
+          <button type="button" class="key-btn" data-key="2">2</button>
+          <button type="button" class="key-btn" data-key="3">3</button>
+          <button type="button" class="key-btn" data-key="4">4</button>
+          <button type="button" class="key-btn" data-key="5">5</button>
+          <button type="button" class="key-btn" data-key="6">6</button>
+          <button type="button" class="key-btn" data-key="7">7</button>
+          <button type="button" class="key-btn" data-key="8">8</button>
+          <button type="button" class="key-btn" data-key="9">9</button>
+          <button type="button" class="key-btn action" data-key="clear">초기화</button>
+          <button type="button" class="key-btn" data-key="0">0</button>
+          <button type="button" class="key-btn action" data-key="back">⌫ 지우기</button>
+        </div>
+
+        <button type="button" id="btnVisitorLookup" class="btn-primary blue">🔍 차량번호 조회</button>
+        <div id="visitorError" class="err-txt"></div>
+      </div>
+
+      <div id="visitorResultBox" class="card hidden">
+        <div style="font-size:14px;font-weight:800;color:#0F172A;margin-bottom:8px;">📋 조회된 입차 차량</div>
+        <div id="visitorVehicleList"></div>
+      </div>
+    </section>
+
+    <!-- 3. 강사 전용 화면 (무한 전용 · 타 메뉴 없음) -->
+    <section id="viewInstructor" class="hidden">
+      <div class="card" style="border-left:5px solid #15803D;padding:12px 14px;">
+        <div id="instructorWelcome" style="font-size:15px;font-weight:800;color:#14532D;">👨‍🏫 강사님 무한 주차등록</div>
+        <div style="font-size:12.5px;color:#475569;margin-top:2px;">
+          차량번호 조회 후 <b>무한(종일)</b> 주차권만 등록됩니다. 등록 기록은 본부에서 집계됩니다.
+        </div>
+      </div>
+
+      <div class="card">
+        <label class="field-label" for="instPlateInput">차량번호 뒷자리 4자리 (또는 전체 차량번호)</label>
+        <div style="display:flex;gap:8px;">
+          <input id="instPlateInput" type="text" class="text-input" placeholder="예: 2683 또는 169허2683" />
+          <button type="button" id="btnInstLookup" class="btn-primary blue" style="width:140px;flex-shrink:0;">🔍 조회</button>
+        </div>
+        <div id="instError" class="err-txt"></div>
+      </div>
+
+      <div id="instResultBox" class="card hidden">
+        <div style="font-size:14px;font-weight:800;color:#0F172A;margin-bottom:8px;">📋 조회 결과 · 무한 주차 등록</div>
+        <div id="instVehicleList"></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:14px;font-weight:800;">📜 내 최근 주차 등록 이력</span>
+          <button type="button" id="btnInstRefreshLogs" class="btn-mini" style="background:#F8FAFC;color:#0F172A;">🔄 새로고침</button>
+        </div>
+        <div id="instLogsList" style="font-size:13px;color:#64748B;">이력을 불러오는 중...</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 방문객 등록 완료 / 중복 안내 전체화면 오버레이 -->
+  <div id="visitorOverlay" class="overlay-full hidden">
+    <div id="visitorOverlayBox" class="overlay-box">
+      <div id="visitorOverlayIcon" style="font-size:48px;margin-bottom:8px;">✅</div>
+      <h2 id="visitorOverlayTitle" style="margin:0 0 8px;font-size:22px;color:#0F172A;">1시간 주차 등록 완료</h2>
+      <p id="visitorOverlayDesc" style="margin:0 0 18px;font-size:15px;color:#334155;line-height:1.5;"></p>
+      <button type="button" id="btnOverlayReset" class="btn-primary">처음 화면으로 돌아가기 (<span id="resetCountdown">5</span>초)</button>
+    </div>
+  </div>
+
+  <!-- 관리자 잠금 해제 모달 -->
+  <div id="adminUnlockModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin:0 0 6px;font-size:16px;">🔒 키오스크 관리자 해제</h3>
+      <p style="margin:0 0 10px;font-size:12.5px;color:#64748B;">키오스크 모드를 종료하려면 관리자(조교·직원) PIN을 입력하세요.</p>
+      <input id="adminUnlockPin" type="password" inputmode="numeric" class="text-input" placeholder="관리자 PIN 입력" />
+      <div id="adminUnlockErr" class="err-txt"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+        <button type="button" id="btnCancelUnlock" class="btn-secondary">취소</button>
+        <button type="button" id="btnConfirmUnlock" class="btn-primary">잠금 해제</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/parking_portal.js"></script>
+</body>
+</html>

@@ -17,12 +17,12 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.5.3 · 2026-12-13 16:30 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.6.2 · 2026-12-17 00:45 KST</span>
       </div>
     </div>
     <div class="header-right">
       <button type="button" id="btnHeaderInstall" class="auth-pill hidden">📲 앱설치</button>
-      <button type="button" id="btnAuthStatus" class="auth-pill">조교 인증</button>
+      <button type="button" id="btnAuthStatus" class="auth-pill">직원·강사 인증</button>
     </div>
   </header>
 
@@ -238,14 +238,14 @@
   <!-- PIN 인증 · 실명 등록 모달 -->
   <div id="authModal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h3 id="authModalTitle" style="margin:0 0 6px;font-size:16px;">🔐 조교 · 직원 현장 인증</h3>
-      <p id="authModalDesc" style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>고장신고만 로그인 없이 바로 이용 가능합니다.</p>
+      <h3 id="authModalTitle" style="margin:0 0 6px;font-size:16px;">🔐 직원 · 조교 · 강사 로그인</h3>
+      <p id="authModalDesc" style="margin:0 0 10px;font-size:12px;color:#64748B;">마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>강사 전용 PIN 입력 시 <b>차량조회 · 무한 주차등록 화면</b>으로만 바로 진입합니다.</p>
       <label class="field-label" for="authNameInput">본인 실명 (필수)</label>
       <input id="authNameInput" type="text" class="text-input" placeholder="본인 성함 입력 (예: 홍길동)" />
       <div id="authQuickNames" class="quick-name-bar hidden"></div>
       <div id="authPinWrap">
-        <label class="field-label" for="authPinInput">현장 PIN 번호 (4자리)</label>
-        <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="PIN 입력 (기본 2026)" />
+        <label class="field-label" for="authPinInput">현장 · 강사 전용 PIN 번호</label>
+        <input id="authPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="직원 PIN 또는 강사 전용 PIN 입력" />
       </div>
       <div id="authErrorMsg" style="font-size:12px;color:#DC2626;font-weight:700;margin-top:6px;"></div>
       <div style="display:flex;gap:8px;margin-top:12px;">

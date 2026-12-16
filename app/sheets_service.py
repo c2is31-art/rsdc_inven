@@ -59,6 +59,7 @@ SHEET_BIDET_MASTER = "렌탈_비데마스터"
 SHEET_BIDET_HISTORY = "렌탈_비데점검수리이력"
 SHEET_PARKING_MASTER = "정기주차_차량마스터"
 SHEET_PARKING_REQUESTS = "정기주차_변경요청"
+SHEET_VISITOR_PARKING_LOG = "방문주차_등록이력"
 
 PARKING_MASTER_COLUMNS: List[str] = [
     "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
@@ -66,6 +67,10 @@ PARKING_MASTER_COLUMNS: List[str] = [
 PARKING_REQUEST_COLUMNS: List[str] = [
     "요청ID", "요청일시", "구분", "요청자명", "변경유형",
     "기존차량번호", "신규차량번호", "사유_비고", "처리상태", "처리일시", "처리비고",
+]
+VISITOR_PARKING_LOG_COLUMNS: List[str] = [
+    "등록ID", "등록일시", "등록일자", "계정구분", "사용자명",
+    "조회번호_뒷4자리", "차량번호", "적용권종", "풍림연동상태", "비고",
 ]
 
 ZONE_SELF_GUIDE_MAP: Dict[str, List[str]] = {
@@ -167,6 +172,7 @@ LOCAL_FILE_MAP: Dict[str, Path] = {
     SHEET_TICKETS: DATA_DIR / "facility_tickets.json",
     SHEET_PARKING_MASTER: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_master.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_master.json"),
     SHEET_PARKING_REQUESTS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_requests.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_requests.json"),
+    SHEET_VISITOR_PARKING_LOG: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "visitor_parking_logs.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "visitor_parking_logs.json"),
 }
 
 _GS_CACHE: Dict[str, Any] = {"bundle": None, "ts": 0.0}
@@ -1529,3 +1535,124 @@ def check_and_send_audit_reminder_cloud(
     if ok_d:
         upsert_config_map_entries({"last_reminder_target_date": yesterday_s, "last_reminder_date": today_s})
     return {"ok": ok_d, "sent": ok_d, "target_date": yesterday_s, "missing_floors": missing_floors, "reason": msg_d}
+
+
+# -----------------------------------------------------------------------------
+# 방문객(1시간 전용) · 강사(무한 전용) 주차 등록 인증 · 중복 차단 · 이력 기록
+# -----------------------------------------------------------------------------
+def get_parking_portal_auth_cfg() -> Dict[str, str]:
+    """
+    방문객 키오스크 PIN과 강사 공용 PIN(및 대응 토큰)을 반환합니다.
+    우선순위: 어댑터 JSON 설정 > config 시트 > 환경변수 > 기본값(1111 / 7777)
+    """
+    from app.poonglim_adapter import load_adapter_config
+
+    adapter_cfg = load_adapter_config()
+    cfg_map = load_config_map()
+
+    v_pin = (
+        str(adapter_cfg.get("visitor_pin") or "").strip()
+        or str(cfg_map.get("visitor_parking_pin") or "").strip()
+        or os.getenv("VISITOR_PARKING_PIN", "").strip()
+        or "1111"
+    )
+    i_pin = (
+        str(adapter_cfg.get("instructor_pin") or "").strip()
+        or str(cfg_map.get("instructor_parking_pin") or "").strip()
+        or os.getenv("INSTRUCTOR_PARKING_PIN", "").strip()
+        or "7777"
+    )
+    v_tok = hashlib.sha256(f"rsdc_visitor_pk_{v_pin}".encode("utf-8")).hexdigest()[:20]
+    i_tok = hashlib.sha256(f"rsdc_instructor_pk_{i_pin}".encode("utf-8")).hexdigest()[:20]
+    return {
+        "visitor_pin": v_pin,
+        "instructor_pin": i_pin,
+        "visitor_token": v_tok,
+        "instructor_token": i_tok,
+    }
+
+
+def check_visitor_parking_duplicate_today(
+    plate_or_last4: str,
+    account_type: str = "방문객",
+    target_date: Optional[str] = None,
+) -> Tuple[bool, Optional[Dict[str, str]]]:
+    """
+    당일(KST) 동일 차량번호(전체번호 또는 뒷4자리)에 대해 방문객 1시간 주차가
+    이미 정상/대기 등록되었는지 확인합니다 (1일 1회 제한 가드).
+    """
+    today_s = target_date or kst_now().strftime("%Y-%m-%d")
+    norm_in = re.sub(r"\s+", "", str(plate_or_last4 or "").strip())
+    digits_in = "".join(re.findall(r"\d", norm_in))
+    last4_in = digits_in[-4:] if len(digits_in) >= 4 else digits_in
+    if not norm_in and not last4_in:
+        return False, None
+
+    df = read_ws_df(SHEET_VISITOR_PARKING_LOG, VISITOR_PARKING_LOG_COLUMNS)
+    if df is None or df.empty:
+        return False, None
+
+    for _, row in df.iterrows():
+        r_date = str(row.get("등록일자") or str(row.get("등록일시") or "")[:10]).strip()
+        if r_date != today_s:
+            continue
+        if account_type and str(row.get("계정구분") or "").strip() != account_type:
+            continue
+        if str(row.get("풍림연동상태") or "").strip() in ("연동실패", "권한차단"):
+            continue
+
+        r_plate = re.sub(r"\s+", "", str(row.get("차량번호") or "").strip())
+        r_last4 = "".join(re.findall(r"\d", str(row.get("조회번호_뒷4자리") or "")))[-4:]
+        if not r_last4 and r_plate:
+            r_digits = "".join(re.findall(r"\d", r_plate))
+            r_last4 = r_digits[-4:] if len(r_digits) >= 4 else r_digits
+
+        is_full_match = bool(len(norm_in) >= 5 and len(r_plate) >= 5 and norm_in == r_plate)
+        is_last4_match = bool(len(last4_in) == 4 and len(r_last4) == 4 and last4_in == r_last4)
+        if is_full_match or is_last4_match:
+            return True, {col: str(row.get(col) or "") for col in VISITOR_PARKING_LOG_COLUMNS}
+
+    return False, None
+
+
+def record_visitor_parking_log(
+    account_type: str,
+    user_name: str,
+    plate_last4: str,
+    plate: str,
+    ticket_type: str,
+    sync_status: str,
+    note: str = "",
+) -> Tuple[bool, str, Dict[str, str]]:
+    now_dt = kst_now()
+    now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    date_s = now_dt.strftime("%Y-%m-%d")
+    lid = f"VPK_{now_dt.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4].upper()}"
+    row = {
+        "등록ID": lid,
+        "등록일시": now_s,
+        "등록일자": date_s,
+        "계정구분": str(account_type or "").strip(),
+        "사용자명": str(user_name or "").strip(),
+        "조회번호_뒷4자리": str(plate_last4 or "").strip(),
+        "차량번호": re.sub(r"\s+", "", str(plate or "").strip()) or str(plate_last4 or "").strip(),
+        "적용권종": str(ticket_type or "").strip(),
+        "풍림연동상태": str(sync_status or "").strip(),
+        "비고": str(note or "").strip(),
+    }
+    ok_w, msg_w = append_ws_row(SHEET_VISITOR_PARKING_LOG, row, columns=VISITOR_PARKING_LOG_COLUMNS)
+    return ok_w, msg_w, row
+
+
+def get_instructor_parking_logs(user_name: str, limit: int = 10) -> List[Dict[str, str]]:
+    clean_u = str(user_name or "").strip()
+    if not clean_u:
+        return []
+    df = read_ws_df(SHEET_VISITOR_PARKING_LOG, VISITOR_PARKING_LOG_COLUMNS)
+    if df is None or df.empty:
+        return []
+    sub = df[(df["계정구분"].astype(str).str.strip() == "강사") & (df["사용자명"].astype(str).str.strip() == clean_u)].copy()
+    if sub.empty:
+        return []
+    sub = sub.sort_values("등록일시", ascending=False).head(max(1, int(limit)))
+    return [{c: str(r.get(c) or "") for c in VISITOR_PARKING_LOG_COLUMNS} for _, r in sub.iterrows()]
