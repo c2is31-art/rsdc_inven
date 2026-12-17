@@ -52,6 +52,7 @@
     scheduleFloorFilter: "전체",
     scheduleLoaded: false,
     hvacLoaded: false,
+    hvacLoadedAt: 0,
     hvacData: null,
     hvacFloorFilter: "전체",
     hvacPollTimer: null,
@@ -492,8 +493,8 @@
     if (tabName === "schedule" && !state.scheduleLoaded) {
       loadTodaySchedule(false);
     }
-    if (tabName === "hvac" && !state.hvacLoaded) {
-      loadHvacStatus(false);
+    if (tabName === "hvac" && (!state.hvacLoaded || (Date.now() - (state.hvacLoadedAt || 0)) > 25000)) {
+      loadHvacStatus(state.hvacLoaded);
     }
   }
 
@@ -1586,6 +1587,7 @@
       const res = await apiFetch(`/api/hvac/status?refresh=${forceRefresh ? "true" : "false"}`);
       state.hvacData = res;
       state.hvacLoaded = true;
+      state.hvacLoadedAt = Date.now();
       renderHvacTab();
     } catch (err) {
       if (box) {
@@ -1647,10 +1649,14 @@
       clearTimeout(state.hvacPollTimer);
       state.hvacPollTimer = null;
     }
-    if (attempt >= 12) {
+    if (attempt >= 22) {
       const banner = $("hvacCmdBanner");
       if (banner) banner.textContent = `⏱️ [${summaryLabel}] 대기중 (${cmdId}) — Ops Hub 실행 후 🔄 버튼을 눌러 확인하세요.`;
       return;
+    }
+    const banner = $("hvacCmdBanner");
+    if (banner && attempt > 0) {
+      banner.textContent = `📡 [${summaryLabel}] 학원 PC 실행 및 결과 확인중... (${Math.round(attempt * 2.5)}초)`;
     }
     state.hvacPollTimer = setTimeout(async () => {
       try {
@@ -2584,15 +2590,13 @@
     if ($("hvacUnitPowerSel")) $("hvacUnitPowerSel").addEventListener("change", updateHvacModalConflictWarning);
     if ($("btnHvacUnitApply")) $("btnHvacUnitApply").addEventListener("click", submitHvacUnitModal);
     if ($("btnHvacAllOff")) {
-      $("btnHvacAllOff").addEventListener("click", () => {
-        const units = (state.hvacData && state.hvacData.units) || [];
-        const onIds = units.filter((u) => u.power === "ON").map((u) => u.id);
-        if (!onIds.length) {
-          showToast("현재 가동중인 에어컨이 없습니다.");
-          return;
-        }
-        if (!confirm(`⚠️ 현재 가동중인 전 층 에어컨 ${onIds.length}대를 모두 OFF 할까요?`)) return;
-        submitHvacControl(onIds, `전 층 가동중 OFF (${onIds.length}대)`, { power: "OFF" });
+      $("btnHvacAllOff").addEventListener("click", async () => {
+        const curOn = Number((state.hvacData && state.hvacData.running) || 0);
+        const msg = curOn > 0
+          ? `⚠️ 학원 중앙제어기(2층·5·6·7층)에서 현재 가동중인 에어컨·환기기를 실시간 확인해 모두 OFF 할까요?\n(화면 표시 기준 가동중 ${curOn}대 · 미갱신 기기 자동 포함)`
+          : `⚠️ 화면상 가동중이 0대로 표시되어 있어도, 학원 중앙제어기(2층·5·6·7층)에서 실시간 확인 후 가동중인 기기를 모두 OFF 할까요?`;
+        if (!confirm(msg)) return;
+        await submitHvacControl(["__ALL_ON__"], "전 층 실시간 일괄 OFF", { power: "OFF" });
       });
     }
 

@@ -2246,6 +2246,8 @@ HVAC_SCHEDULES_COLUMNS: List[str] = [
 ]
 EXCLUDED_HVAC_UNIT_IDS = frozenset({"67F-80"})
 EXCLUDED_HVAC_UNIT_NAMES = frozenset({"사업부1_50", "사업부1"})
+HVAC_ALL_ON_MARKER = "__ALL_ON__"
+HVAC_ALL_FORCE_MARKER = "__ALL_FORCE_OFF__"
 
 
 def _is_excluded_hvac_unit(uid: str, name: str = "") -> bool:
@@ -2472,7 +2474,13 @@ def enqueue_hvac_remote_command(
     fanspeed: Optional[str] = None,
 ) -> Dict[str, Any]:
     """직원 요청 에어컨 제어 명령을 `에어컨_원격명령큐` 시트에 PENDING으로 등록합니다."""
-    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip() and not _is_excluded_hvac_unit(str(x).strip())]
+    raw_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip() and not _is_excluded_hvac_unit(str(x).strip())]
+    if HVAC_ALL_FORCE_MARKER in raw_ids:
+        clean_ids = [HVAC_ALL_FORCE_MARKER]
+    elif HVAC_ALL_ON_MARKER in raw_ids:
+        clean_ids = [HVAC_ALL_ON_MARKER]
+    else:
+        clean_ids = raw_ids
     if not clean_ids:
         return {"ok": False, "message": "제어할 에어컨 대상을 선택해 주세요."}
 
