@@ -1696,18 +1696,40 @@
         warnBanner.classList.add("hidden");
       }
     }
+    const allUnits = data.units || [];
+    const extractUnitErrCode = (u) => {
+      if (!u) return "";
+      if (u.error_code) return String(u.error_code).trim();
+      const st = String(u.status || "");
+      if (!st.includes("오류")) return "";
+      const m = st.match(/오류\(([^)]+)\)/);
+      return m ? m[1].trim() : "오류";
+    };
+    const totalErrUnits = allUnits.filter((u) => Boolean(extractUnitErrCode(u))).length;
+
     if (kpiEl) {
+      const errTile = totalErrUnits > 0
+        ? ` <span style="color:#DC2626;font-size:11.5px;">(오류 ${totalErrUnits})</span>`
+        : "";
       kpiEl.innerHTML = `
-        <div class="hvac-kpi-cell"><div class="hvac-kpi-val">${esc(data.running ?? 0)} / ${esc(data.total ?? 0)}</div><div class="hvac-kpi-lbl">가동중(ON)</div></div>
+        <div class="hvac-kpi-cell"><div class="hvac-kpi-val">${esc(data.running ?? 0)} / ${esc(data.total ?? 0)}${errTile}</div><div class="hvac-kpi-lbl">가동중(ON)</div></div>
         <div class="hvac-kpi-cell"><div class="hvac-kpi-val">${data.avg_temp !== null && data.avg_temp !== undefined ? `${esc(data.avg_temp)}°C` : "-"}</div><div class="hvac-kpi-lbl">평균 실내온도</div></div>
         <div class="hvac-kpi-cell"><div class="hvac-kpi-val">${esc(data.stopped ?? 0)}대</div><div class="hvac-kpi-lbl">정지(OFF)</div></div>`;
     }
 
-    const floors = ["전체", ...((data.floors && data.floors.length) ? data.floors : ["2층", "5층", "6층", "7층"])];
+    const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "5층", "6층", "7층"];
+    const floors = totalErrUnits > 0 ? ["전체", `🚨 오류(${totalErrUnits})`, ...baseFloors] : ["전체", ...baseFloors];
+    if (state.hvacFloorFilter.startsWith("🚨 오류") && totalErrUnits === 0) state.hvacFloorFilter = "전체";
     if (flChips) {
       flChips.style.gridTemplateColumns = `repeat(${Math.min(floors.length, 5)}, 1fr)`;
       flChips.innerHTML = floors
-        .map((fl) => `<button type="button" class="floor-chip ${state.hvacFloorFilter === fl ? "active" : ""}" data-hf="${esc(fl)}">${esc(fl)}</button>`)
+        .map((fl) => {
+          const isErrChip = fl.startsWith("🚨 오류");
+          const isActive = isErrChip ? state.hvacFloorFilter === "오류" : state.hvacFloorFilter === fl;
+          const chipVal = isErrChip ? "오류" : fl;
+          const extraStyle = isErrChip && !isActive ? ' style="color:#B91C1C;border-color:#FCA5A5;background:#FEF2F2;"' : "";
+          return `<button type="button" class="floor-chip ${isActive ? "active" : ""}" data-hf="${esc(chipVal)}"${extraStyle}>${esc(fl)}</button>`;
+        })
         .join("");
       flChips.querySelectorAll(".floor-chip").forEach((b) => {
         b.addEventListener("click", () => {
@@ -1719,11 +1741,20 @@
 
     const kw = ($("hvacSearchInput") ? $("hvacSearchInput").value : "").trim().toLowerCase();
     const groups = (data.groups || []).filter((g) => {
-      if (state.hvacFloorFilter !== "전체" && g.floor !== state.hvacFloorFilter) return false;
+      if (state.hvacFloorFilter === "오류") {
+        if (!(g.err_count > 0)) return false;
+      } else if (state.hvacFloorFilter !== "전체" && g.floor !== state.hvacFloorFilter) {
+        return false;
+      }
       if (kw) {
-        const hay = `${g.floor} ${g.group}`.toLowerCase();
-        const unitsInGrp = (data.units || []).filter((u) => u.floor === g.floor && u.group === g.group);
-        const unitMatch = unitsInGrp.some((u) => String(u.name || "").toLowerCase().includes(kw));
+        const hay = `${g.floor} ${g.group} ${(g.err_codes || []).join(" ")}`.toLowerCase();
+        const unitsInGrp = allUnits.filter((u) => u.floor === g.floor && u.group === g.group);
+        const unitMatch = unitsInGrp.some(
+          (u) =>
+            String(u.name || "").toLowerCase().includes(kw) ||
+            String(u.status || "").toLowerCase().includes(kw) ||
+            extractUnitErrCode(u).toLowerCase().includes(kw)
+        );
         if (!hay.includes(kw) && !unitMatch) return false;
       }
       return true;
@@ -1733,7 +1764,7 @@
       box.innerHTML = `<div class="card" style="text-align:center;color:#64748B;">조건에 해당하는 냉난방 구역이 없습니다.</div>`;
     } else {
       const unitsByKey = {};
-      for (const u of data.units || []) {
+      for (const u of allUnits) {
         const k = `${u.floor}||${u.group}`;
         if (!unitsByKey[k]) unitsByKey[k] = [];
         unitsByKey[k].push(u);
@@ -1744,23 +1775,36 @@
 
       box.innerHTML = groups
         .map((g, idx) => {
-          const uList = unitsByKey[`${g.floor}||${g.group}`] || [];
+          const uList = [...(unitsByKey[`${g.floor}||${g.group}`] || [])].sort((a, b) => {
+            const ae = extractUnitErrCode(a) ? 0 : 1;
+            const be = extractUnitErrCode(b) ? 0 : 1;
+            return ae - be;
+          });
           const unitRows = uList
-            .map(
-              (u) => `<div class="hvac-unit-pill">
+            .map((u) => {
+              const errCode = extractUnitErrCode(u);
+              const errStyle = errCode
+                ? "background:#FEF2F2;border-left:3px solid #DC2626;padding-left:7px;"
+                : "";
+              const errBadge = errCode
+                ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">🚨 ${esc(errCode)}</span>`
+                : "";
+              return `<div class="hvac-unit-pill" style="${errStyle}">
                 <div style="min-width:0;flex:1;">
-                  <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span></div>
+                  <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span>${errBadge}</div>
                   <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
                   <button type="button" class="hvac-mini-btn hvac-unit-edit-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-id="${esc(u.id)}">⚙️ 조정</button>
                   <button type="button" class="hvac-mini-btn ${u.power === "ON" ? "off" : "on"} hvac-unit-act-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="${u.power === "ON" ? "OFF" : "ON"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.power === "ON" ? "⏹️ 끄기" : "▶️ 켜기"}</button>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("");
           const idsJson = esc(JSON.stringify(g.unit_ids || []));
           const grpTitle = `${g.floor} ${g.group}`;
+          const grpErrCodes = (g.err_codes && g.err_codes.length) ? ` (${g.err_codes.join(", ")})` : "";
+          const detailsOpen = g.err_count > 0 ? " open" : "";
           return `
             <div class="card hvac-grp-card" data-grp-idx="${idx}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -1768,7 +1812,7 @@
                   <div style="font-size:14px;font-weight:800;color:#0F172A;">${esc(g.group)}</div>
                   <div style="font-size:11.5px;color:#475569;">${esc(g.floor)} · 가동 <b style="color:${g.on_count > 0 ? "#166534" : "#64748B"};">${g.on_count}/${g.total}대</b> · 실내 ${g.avg_room_temp ?? "-"}°C · 설정 ${g.avg_set_temp ?? "-"}°C (${esc(g.top_mode)})</div>
                 </div>
-                ${g.err_count > 0 ? `<span class="badge badge-danger">오류 ${g.err_count}</span>` : ""}
+                ${g.err_count > 0 ? `<span class="badge badge-danger">오류 ${g.err_count}${esc(grpErrCodes)}</span>` : ""}
               </div>
               <div class="hvac-ctrl-row">
                 <button type="button" class="hvac-mini-btn on hvac-act-btn" data-act="ON" data-ids='${idsJson}' data-label="${esc(grpTitle)}">▶️ 켜기</button>
@@ -1794,8 +1838,8 @@
                 </select>
                 <button type="button" class="hvac-mini-btn hvac-apply-btn" data-idx="${idx}" data-ids='${idsJson}' data-label="${esc(grpTitle)}">🌡️ 적용</button>
               </div>
-              <details style="margin-top:7px;">
-                <summary style="font-size:11.5px;color:#475569;font-weight:700;cursor:pointer;">개별 기기 ${uList.length}대 상세·단독 제어</summary>
+              <details style="margin-top:7px;"${detailsOpen}>
+                <summary style="font-size:11.5px;color:${g.err_count > 0 ? "#B91C1C" : "#475569"};font-weight:700;cursor:pointer;">개별 기기 ${uList.length}대 상세·단독 제어${g.err_count > 0 ? ` (🚨 오류 ${g.err_count}대)` : ""}</summary>
                 <div style="margin-top:5px;">${unitRows}</div>
               </details>
             </div>`;
@@ -1918,6 +1962,18 @@
     if ($("hvacUnitModalTitle")) $("hvacUnitModalTitle").textContent = `⚙️ ${u.name} (${u.unit_type})`;
     if ($("hvacUnitModalMeta")) {
       $("hvacUnitModalMeta").textContent = `${u.floor} · ${u.group} · 현재 ${u.power} · ${u.mode || "-"} · ${u.fan || "-"} · 실내 ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)`;
+    }
+    const errBanner = $("hvacUnitErrorBanner");
+    if (errBanner) {
+      const mErr = String(u.status || "").match(/오류\(([^)]+)\)/);
+      const errCodeModal = u.error_code ? String(u.error_code).trim() : (mErr ? mErr[1].trim() : (String(u.status || "").includes("오류") ? "오류" : ""));
+      if (errCodeModal) {
+        errBanner.textContent = `🚨 현재 기기 에러코드 감지: ${errCodeModal} — 제어 전 원내 시설·중앙제어 상태를 확인하세요.`;
+        errBanner.classList.remove("hidden");
+      } else {
+        errBanner.textContent = "";
+        errBanner.classList.add("hidden");
+      }
     }
 
     const powerSel = $("hvacUnitPowerSel");

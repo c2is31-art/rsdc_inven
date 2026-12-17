@@ -2288,6 +2288,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 st_val = float(r["설정온도(°C)"]) if str(r.get("설정온도(°C)", "")).strip() != "" else None
             except Exception:
                 st_val = None
+            st_txt = str(r.get("상태") or "🟢 정상")
+            m_err = re.search(r"오류\(([^)]+)\)", st_txt)
+            err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
             units.append({
                 "id": uid,
                 "controller": str(r.get("컨트롤러") or ""),
@@ -2301,7 +2304,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "set_temp": st_val,
                 "fan": str(r.get("풍량") or "-"),
                 "lock": str(r.get("잠금") or ""),
-                "status": str(r.get("상태") or "🟢 정상"),
+                "status": st_txt,
+                "is_error": bool(err_code),
+                "error_code": err_code,
             })
     else:
         source = "local_cache"
@@ -2310,6 +2315,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             uid = str(u.get("주소_ID") or "").strip()
             if not uid:
                 continue
+            st_txt = str(u.get("상태") or "🟢 정상")
+            m_err = re.search(r"오류\(([^)]+)\)", st_txt)
+            err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
             units.append({
                 "id": uid,
                 "controller": str(u.get("컨트롤러") or ""),
@@ -2323,7 +2331,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "set_temp": u.get("설정온도(°C)"),
                 "fan": str(u.get("풍량") or "-"),
                 "lock": str(u.get("잠금") or ""),
-                "status": str(u.get("상태") or "🟢 정상"),
+                "status": st_txt,
+                "is_error": bool(err_code),
+                "error_code": err_code,
             })
 
     # 그룹 집계
@@ -2337,6 +2347,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "on_count": 0,
             "off_count": 0,
             "err_count": 0,
+            "err_codes": [],
             "r_temps": [],
             "s_temps": [],
             "modes": [],
@@ -2346,8 +2357,11 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             g["on_count"] += 1
         else:
             g["off_count"] += 1
-        if "오류" in u["status"]:
+        if u.get("is_error") or "오류" in u["status"]:
             g["err_count"] += 1
+            ec = str(u.get("error_code") or "").strip()
+            if ec and ec not in g["err_codes"]:
+                g["err_codes"].append(ec)
         if isinstance(u["room_temp"], (int, float)):
             g["r_temps"].append(float(u["room_temp"]))
         if isinstance(u["set_temp"], (int, float)):
@@ -2424,6 +2438,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "total": len(units),
         "running": on_cnt,
         "stopped": len(units) - on_cnt,
+        "error_count": sum(1 for u in units if u.get("is_error") or "오류" in str(u.get("status") or "")),
         "avg_temp": round(sum(temps) / len(temps), 1) if temps else None,
         "floors": sorted({u["floor"] for u in units}),
         "groups": groups,
