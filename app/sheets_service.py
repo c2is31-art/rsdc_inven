@@ -64,6 +64,7 @@ SHEET_VISITOR_PARKING_LOG = "방문주차_등록이력"
 SHEET_SIGNAGE_CONFIG = "사이니지_설정"
 SHEET_HVAC_SNAPSHOT = "에어컨_상태스냅샷"
 SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
+SHEET_HVAC_SCHEDULES = "에어컨_예약목록"
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 
@@ -2238,6 +2239,11 @@ HVAC_QUEUE_COLUMNS: List[str] = [
     "명령ID", "요청일시", "요청자", "출처", "대상요약",
     "대상주소목록", "제어내용JSON", "상태", "실행일시", "실행결과",
 ]
+HVAC_SCHEDULES_COLUMNS: List[str] = [
+    "예약ID", "예약명", "등록자", "출처", "반복구분", "예약일자",
+    "실행시각", "동작", "운전모드", "희망온도", "풍량",
+    "대상요약", "대상주소목록", "활성여부", "최근실행일시", "최근결과",
+]
 _HVAC_SNAP_LOCK = threading.Lock()
 _HVAC_SNAP_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _HVAC_SNAP_TTL_SEC = 25.0
@@ -2424,6 +2430,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "units": units,
         "room_hvac_map": room_hvac_map,
         "recent_commands": recent_cmds,
+        "schedules": load_hvac_user_schedules_mobile(),
     }
     with _HVAC_SNAP_LOCK:
         _HVAC_SNAP_CACHE["ts"] = now_mono
@@ -2501,3 +2508,131 @@ def get_hvac_command_status(command_id: str) -> Dict[str, Any]:
         "executed_at": str(r.get("실행일시") or ""),
         "result": str(r.get("실행결과") or ""),
     }
+
+
+def _save_hvac_schedules_df(df: pd.DataFrame) -> Tuple[bool, str]:
+    clean = df.copy()
+    for c in HVAC_SCHEDULES_COLUMNS:
+        if c not in clean.columns:
+            clean[c] = ""
+    clean = clean[HVAC_SCHEDULES_COLUMNS].copy()
+    if not clean.empty:
+        return overwrite_ws_df(SHEET_HVAC_SCHEDULES, clean, HVAC_SCHEDULES_COLUMNS)
+    _write_local_df(SHEET_HVAC_SCHEDULES, clean, HVAC_SCHEDULES_COLUMNS)
+    bundle = get_google_bundle()
+    if not bundle:
+        return True, "로컬 예약목록 비우기 완료"
+    sh = bundle["sh"]
+    try:
+        ws = _call_retry(lambda: sh.worksheet(SHEET_HVAC_SCHEDULES))
+        old_vals = _call_retry(lambda: ws.get_all_values())
+        if old_vals and len(old_vals) >= 2:
+            _backup_csv(SHEET_HVAC_SCHEDULES, pd.DataFrame(old_vals[1:], columns=old_vals[0]))
+        _call_retry(lambda: ws.clear())
+        _call_retry(lambda: ws.update([HVAC_SCHEDULES_COLUMNS], value_input_option="USER_ENTERED"))
+        return True, "예약목록 시트 초기화 완료"
+    except Exception as exc:
+        return True, f"로컬 저장 완료 ({exc})"
+
+
+def load_hvac_user_schedules_mobile() -> List[Dict[str, Any]]:
+    df = read_ws_df(SHEET_HVAC_SCHEDULES, HVAC_SCHEDULES_COLUMNS)
+    if df is None or df.empty:
+        return []
+    rows = df.fillna("").to_dict(orient="records")
+    return [r for r in rows if str(r.get("예약ID") or "").strip()]
+
+
+def create_hvac_user_schedule_mobile(
+    actor: str,
+    title: str,
+    repeat_type: str,
+    target_date: str,
+    exec_time: str,
+    action_power: str,
+    unit_ids: List[str],
+    target_summary: str,
+    mode: Optional[str] = None,
+    settemp: Optional[float] = None,
+    fanspeed: Optional[str] = None,
+) -> Dict[str, Any]:
+    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip()]
+    if not clean_ids:
+        return {"ok": False, "message": "예약 대상 에어컨을 선택해 주세요."}
+    pwr = str(action_power or "OFF").strip().upper()
+    if pwr not in ("ON", "OFF"):
+        return {"ok": False, "message": f"동작은 ON 또는 OFF만 가능합니다: {action_power}"}
+    m_t = re.match(r"^(\d{1,2}):(\d{2})$", str(exec_time or "").strip())
+    if not m_t:
+        return {"ok": False, "message": "실행 시각(HH:MM)을 확인해 주세요."}
+    hh, mm = int(m_t.group(1)), int(m_t.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return {"ok": False, "message": "유효한 시각(00:00~23:59)을 입력해 주세요."}
+    hhmm = f"{hh:02d}:{mm:02d}"
+    rep = str(repeat_type or "매일").strip()
+    if rep not in ("1회", "매일", "평일", "주말"):
+        rep = "매일"
+    d_str = (target_date or "").strip()[:10] if rep == "1회" else ""
+    if rep == "1회" and not d_str:
+        d_str = kst_now().strftime("%Y-%m-%d")
+    temp_str = ""
+    if settemp is not None:
+        temp_str = f"{max(18.0, min(30.0, round(float(settemp) * 2.0) / 2.0)):.1f}"
+
+    sid = f"SCH-{kst_now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+    new_row = {
+        "예약ID": sid,
+        "예약명": (title or f"{target_summary} {hhmm} {pwr}").strip()[:60],
+        "등록자": (actor or "현장직원").strip(),
+        "출처": "QuickCheck",
+        "반복구분": rep,
+        "예약일자": d_str,
+        "실행시각": hhmm,
+        "동작": pwr,
+        "운전모드": "" if not mode or mode == "모드유지" else str(mode).strip(),
+        "희망온도": temp_str,
+        "풍량": "" if not fanspeed or fanspeed == "풍량유지" else str(fanspeed).strip(),
+        "대상요약": (target_summary or f"{len(clean_ids)}대").strip()[:60],
+        "대상주소목록": ",".join(clean_ids),
+        "활성여부": "Y",
+        "최근실행일시": "",
+        "최근결과": "예약 대기",
+    }
+    cur_rows = load_hvac_user_schedules_mobile()
+    cur_rows.insert(0, new_row)
+    ok_s, msg_s = _save_hvac_schedules_df(pd.DataFrame(cur_rows))
+    with _HVAC_SNAP_LOCK:
+        _HVAC_SNAP_CACHE["ts"] = 0.0
+    return {"ok": bool(ok_s), "schedule_id": sid, "schedule": new_row, "message": f"예약 등록 완료 ({sid} · {msg_s})"}
+
+
+def toggle_hvac_user_schedule_mobile(schedule_id: str) -> Dict[str, Any]:
+    sid = str(schedule_id or "").strip()
+    cur_rows = load_hvac_user_schedules_mobile()
+    found = False
+    nxt_val = "Y"
+    for r in cur_rows:
+        if str(r.get("예약ID") or "").strip() == sid:
+            cur_on = str(r.get("활성여부") or "Y").strip().upper() == "Y"
+            nxt_val = "N" if cur_on else "Y"
+            r["활성여부"] = nxt_val
+            found = True
+            break
+    if not found:
+        return {"ok": False, "message": f"예약({sid})을 찾을 수 없습니다."}
+    ok_s, msg_s = _save_hvac_schedules_df(pd.DataFrame(cur_rows))
+    with _HVAC_SNAP_LOCK:
+        _HVAC_SNAP_CACHE["ts"] = 0.0
+    return {"ok": bool(ok_s), "schedule_id": sid, "active": nxt_val == "Y", "message": f"{sid} → {'활성' if nxt_val == 'Y' else '중지'} ({msg_s})"}
+
+
+def delete_hvac_user_schedule_mobile(schedule_id: str) -> Dict[str, Any]:
+    sid = str(schedule_id or "").strip()
+    cur_rows = load_hvac_user_schedules_mobile()
+    nxt_rows = [r for r in cur_rows if str(r.get("예약ID") or "").strip() != sid]
+    if len(nxt_rows) == len(cur_rows):
+        return {"ok": False, "message": f"예약({sid})을 찾을 수 없습니다."}
+    ok_s, msg_s = _save_hvac_schedules_df(pd.DataFrame(nxt_rows))
+    with _HVAC_SNAP_LOCK:
+        _HVAC_SNAP_CACHE["ts"] = 0.0
+    return {"ok": bool(ok_s), "schedule_id": sid, "message": f"{sid} 삭제 완료 ({msg_s})"}

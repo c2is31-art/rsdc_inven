@@ -1747,8 +1747,11 @@
           const unitRows = uList
             .map(
               (u) => `<div class="hvac-unit-pill">
-                <span><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span></span>
-                <span><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</span>
+                <div style="min-width:0;flex:1;">
+                  <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span></div>
+                  <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
+                </div>
+                <button type="button" class="hvac-mini-btn ${u.power === "ON" ? "off" : "on"} hvac-unit-act-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="${u.power === "ON" ? "OFF" : "ON"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.power === "ON" ? "⏹️ 끄기" : "▶️ 켜기"}</button>
               </div>`
             )
             .join("");
@@ -1773,11 +1776,22 @@
                   <option value="난방">난방</option>
                   <option value="송풍">송풍</option>
                   <option value="자동">자동</option>
+                  <option value="전열환기">전열환기</option>
+                  <option value="일반환기">일반환기</option>
+                  <option value="자동환기">자동환기</option>
                 </select>
-                <button type="button" class="hvac-mini-btn hvac-apply-btn" data-idx="${idx}" data-ids='${idsJson}' data-label="${esc(grpTitle)}">🌡️ 온도적용</button>
+                <select class="hvac-temp-sel" id="hvacFanSel_${idx}">
+                  <option value="">풍량유지</option>
+                  <option value="약">약</option>
+                  <option value="중">중</option>
+                  <option value="강">강</option>
+                  <option value="자동">자동</option>
+                  <option value="파워">파워(환기)</option>
+                </select>
+                <button type="button" class="hvac-mini-btn hvac-apply-btn" data-idx="${idx}" data-ids='${idsJson}' data-label="${esc(grpTitle)}">🌡️ 적용</button>
               </div>
               <details style="margin-top:7px;">
-                <summary style="font-size:11.5px;color:#475569;font-weight:700;cursor:pointer;">개별 기기 ${uList.length}대 상세 보기</summary>
+                <summary style="font-size:11.5px;color:#475569;font-weight:700;cursor:pointer;">개별 기기 ${uList.length}대 상세·단독 제어</summary>
                 <div style="margin-top:5px;">${unitRows}</div>
               </details>
             </div>`;
@@ -1794,6 +1808,16 @@
         });
       });
 
+      box.querySelectorAll(".hvac-unit-act-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const act = btn.dataset.act;
+          const uid = btn.dataset.id;
+          const uName = btn.dataset.name;
+          if (!confirm(`[${uName}] 단독 전원을 ${act} 할까요?`)) return;
+          submitHvacControl([uid], `${uName} ${act}`, { power: act });
+        });
+      });
+
       box.querySelectorAll(".hvac-apply-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const idx = btn.dataset.idx;
@@ -1801,11 +1825,14 @@
           const ids = JSON.parse(btn.dataset.ids || "[]");
           const tempVal = $(`hvacTempSel_${idx}`)?.value;
           const modeVal = $(`hvacModeSel_${idx}`)?.value;
-          if (!confirm(`[${label}] ${ids.length}대를 ${tempVal}°C${modeVal ? " · " + modeVal : ""}로 설정할까요?`)) return;
-          submitHvacControl(ids, `${label} ${tempVal}°C`, { settemp: tempVal, mode: modeVal || null });
+          const fanVal = $(`hvacFanSel_${idx}`)?.value;
+          if (!confirm(`[${label}] ${ids.length}대에 ${tempVal}°C${modeVal ? " · " + modeVal : ""}${fanVal ? " · 풍량 " + fanVal : ""} 설정을 적용할까요?`)) return;
+          submitHvacControl(ids, `${label} ${tempVal}°C`, { settemp: tempVal, mode: modeVal || null, fanspeed: fanVal || null });
         });
       });
     }
+
+    renderHvacScheduleSection(data);
 
     if (histBody) {
       const cmds = data.recent_commands || [];
@@ -1819,6 +1846,135 @@
             )
             .join("")
         : `<span style="color:#94A3B8;">최근 원격 제어 이력이 없습니다.</span>`;
+    }
+  }
+
+  function renderHvacScheduleSection(data) {
+    const sel = $("hvacSchTargetSel");
+    const listEl = $("hvacScheduleList");
+    const dIn = $("hvacSchDateIn");
+    if (dIn && !dIn.value) dIn.value = getTodayKstIso();
+
+    if (sel && data) {
+      const prevVal = sel.value;
+      const allIds = (data.units || []).map((u) => u.id).filter(Boolean);
+      const opts = [`<option value='${esc(JSON.stringify({ label: `전 층(${allIds.length}대)`, ids: allIds }))}'>전 층 전체 (${allIds.length}대)</option>`];
+      for (const g of data.groups || []) {
+        const lbl = `${g.floor} ${g.group} (${g.total}대)`;
+        opts.push(`<option value='${esc(JSON.stringify({ label: `${g.floor} ${g.group}`, ids: g.unit_ids || [] }))}'>${esc(lbl)}</option>`);
+      }
+      sel.innerHTML = opts.join("");
+      if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+        sel.value = prevVal;
+      }
+    }
+
+    if (!listEl) return;
+    const schs = (data && data.schedules) || [];
+    if (!schs.length) {
+      listEl.innerHTML = `<div style="color:#94A3B8;">등록된 ON/OFF 예약이 없습니다.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = schs
+      .map((s) => {
+        const sid = s.예약ID || "";
+        const isOn = String(s.활성여부 || "Y").toUpperCase() === "Y";
+        const metaParts = [s.반복구분, s.예약일자, s.실행시각, s.동작, s.운전모드, s.희망온도 ? `${s.희망온도}°C` : "", s.풍량 ? `풍량:${s.풍량}` : ""].filter(Boolean);
+        return `<div style="padding:7px 0;border-bottom:1px solid #E2E8F0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;flex:1;">
+            <div>${isOn ? "🟢" : "⏸️"} <b>${esc(s.예약명 || sid)}</b> <span style="color:#64748B;">(${esc(s.대상요약)})</span></div>
+            <div style="font-size:11px;color:#475569;">${esc(metaParts.join(" · "))}</div>
+            <div style="font-size:10.5px;color:#64748B;">등록: ${esc(s.등록자)} · 최근: ${esc(s.최근실행일시 || "미실행")} ${esc(s.최근결과 || "")}</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
+            <button type="button" class="hvac-mini-btn hvac-sch-tog-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-sid="${esc(sid)}">${isOn ? "중지" : "활성"}</button>
+            <button type="button" class="hvac-mini-btn off hvac-sch-del-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-sid="${esc(sid)}">삭제</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".hvac-sch-tog-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(`/api/hvac/schedules/${encodeURIComponent(btn.dataset.sid)}/toggle`, { method: "POST" });
+          showToast(`⏰ ${res.message || "예약 상태 변경"}`);
+          await loadHvacStatus(true);
+        } catch (err) {
+          showToast(`❌ ${err.message}`);
+        }
+      });
+    });
+
+    listEl.querySelectorAll(".hvac-sch-del-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("선택한 ON/OFF 예약을 삭제할까요?")) return;
+        try {
+          const res = await apiFetch(`/api/hvac/schedules/${encodeURIComponent(btn.dataset.sid)}`, { method: "DELETE" });
+          showToast(`🗑️ ${res.message || "예약 삭제됨"}`);
+          await loadHvacStatus(true);
+        } catch (err) {
+          showToast(`❌ ${err.message}`);
+        }
+      });
+    });
+  }
+
+  async function handleHvacScheduleAdd() {
+    if (!state.authenticated) {
+      openAuthModal();
+      return;
+    }
+    const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
+    if (!isValidRealName(actor)) {
+      openAuthModal(true);
+      showToast("⚠️ 예약 등록 전 실명(2자 이상)을 먼저 입력해 주세요.");
+      return;
+    }
+    const rawTarget = $("hvacSchTargetSel")?.value || "{}";
+    let parsedTarget = { label: "", ids: [] };
+    try {
+      parsedTarget = JSON.parse(rawTarget);
+    } catch {
+      parsedTarget = { label: "", ids: [] };
+    }
+    if (!parsedTarget.ids || !parsedTarget.ids.length) {
+      showToast("⚠️ 예약할 구역을 선택해 주세요.");
+      return;
+    }
+    const rep = $("hvacSchRepeatSel")?.value || "매일";
+    const pwr = $("hvacSchPowerSel")?.value || "OFF";
+    const dVal = $("hvacSchDateIn")?.value || getTodayKstIso();
+    const tVal = $("hvacSchTimeIn")?.value || "23:00";
+    const mVal = $("hvacSchModeSel")?.value || "";
+    const fVal = $("hvacSchFanSel")?.value || "";
+    const tmpRaw = ($("hvacSchTempIn")?.value || "").trim();
+    const titleIn = ($("hvacSchTitleIn")?.value || "").trim();
+
+    try {
+      const res = await apiFetch("/api/hvac/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          actor,
+          title: titleIn,
+          repeat_type: rep,
+          target_date: rep === "1회" ? dVal : "",
+          exec_time: tVal,
+          action_power: pwr,
+          target_summary: parsedTarget.label,
+          unit_ids: parsedTarget.ids,
+          mode: mVal || null,
+          settemp: tmpRaw ? Number(tmpRaw) : null,
+          fanspeed: fVal || null,
+        }),
+      });
+      if ($("hvacSchTitleIn")) $("hvacSchTitleIn").value = "";
+      showToast(`⏰ ${res.message || "예약 등록 완료"}`);
+      await loadHvacStatus(true);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
     }
   }
 
@@ -2320,6 +2476,7 @@
 
     if ($("btnHvacRefresh")) $("btnHvacRefresh").addEventListener("click", () => loadHvacStatus(true));
     if ($("hvacSearchInput")) $("hvacSearchInput").addEventListener("input", renderHvacTab);
+    if ($("btnHvacSchAdd")) $("btnHvacSchAdd").addEventListener("click", handleHvacScheduleAdd);
     if ($("btnHvacAllOff")) {
       $("btnHvacAllOff").addEventListener("click", () => {
         const units = (state.hvacData && state.hvacData.units) || [];
