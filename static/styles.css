@@ -545,7 +545,7 @@ textarea {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   display: flex;
   flex-direction: column;
@@ -553,7 +553,8 @@ textarea {
   justify-content: center;
   gap: 2px;
   cursor: pointer;
-  padding: 4px 2px;
+  padding: 4px 1px;
+  white-space: nowrap;
 }
 
 .nav-btn .nav-ico {
@@ -1124,4 +1125,87 @@ textarea {
   font-size: 11.5px;
   font-weight: 700;
   color: #1e293b;
+}
+
+/* 냉난방 원격 관제 탭 (직원·조교 전용) */
+.hvac-kpi-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.hvac-kpi-cell {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  padding: 6px 8px;
+  text-align: center;
+}
+.hvac-kpi-val {
+  font-size: 15px;
+  font-weight: 900;
+  color: #0f172a;
+}
+.hvac-kpi-lbl {
+  font-size: 10.5px;
+  color: #64748b;
+  font-weight: 700;
+}
+.hvac-cmd-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1e3a8a;
+}
+.hvac-grp-card {
+  margin-bottom: 10px;
+  border-left: 4px solid #0284c7;
+}
+.hvac-ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+}
+.hvac-mini-btn {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 800;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  cursor: pointer;
+}
+.hvac-mini-btn.on {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+.hvac-mini-btn.off {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+.hvac-temp-sel {
+  min-height: 34px;
+  padding: 0 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #fff;
+}
+.hvac-unit-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  padding: 4px 6px;
+  border-bottom: 1px solid #e2e8f0;
 }

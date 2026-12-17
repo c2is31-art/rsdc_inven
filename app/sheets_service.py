@@ -62,6 +62,8 @@ SHEET_PARKING_MASTER = "정기주차_차량마스터"
 SHEET_PARKING_REQUESTS = "정기주차_변경요청"
 SHEET_VISITOR_PARKING_LOG = "방문주차_등록이력"
 SHEET_SIGNAGE_CONFIG = "사이니지_설정"
+SHEET_HVAC_SNAPSHOT = "에어컨_상태스냅샷"
+SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 
@@ -2196,4 +2198,244 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "floors": floor_order,
         "classes": matched,
         "empty_rooms_by_slot": empty_rooms_by_slot,
+    }
+
+
+# -----------------------------------------------------------------------------
+# 직원·조교 전용 에어컨 중앙제어 원격 브릿지 (Lazy Load · 방식 B)
+# -----------------------------------------------------------------------------
+HVAC_SNAPSHOT_COLUMNS: List[str] = [
+    "갱신일시", "주소_ID", "컨트롤러", "층", "그룹명", "기기명", "기기유형",
+    "전원", "운전모드", "현재온도(°C)", "설정온도(°C)", "풍량", "잠금", "상태",
+]
+HVAC_QUEUE_COLUMNS: List[str] = [
+    "명령ID", "요청일시", "요청자", "출처", "대상요약",
+    "대상주소목록", "제어내용JSON", "상태", "실행일시", "실행결과",
+]
+_HVAC_SNAP_LOCK = threading.Lock()
+_HVAC_SNAP_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+_HVAC_SNAP_TTL_SEC = 25.0
+
+
+def _read_local_hvac_fallback() -> Tuple[str, List[Dict[str, Any]]]:
+    fp = DATA_DIR.parent / "assets" / "hvac_status_cache.json"
+    if fp.is_file():
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            return str(raw.get("fetched_at") or ""), list(raw.get("units") or [])
+        except Exception:
+            pass
+    return "", []
+
+
+def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
+    """`에어컨_상태스냅샷` 시트(또는 로컬 캐시)와 최근 `에어컨_원격명령큐`를 빠르게 읽어 반환합니다."""
+    now_mono = time.monotonic()
+    with _HVAC_SNAP_LOCK:
+        if not force_refresh and _HVAC_SNAP_CACHE.get("payload") is not None and (now_mono - float(_HVAC_SNAP_CACHE.get("ts") or 0.0)) < _HVAC_SNAP_TTL_SEC:
+            return dict(_HVAC_SNAP_CACHE["payload"])
+
+    df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
+    source = "gsheet"
+    fetched_at = ""
+    units: List[Dict[str, Any]] = []
+
+    if df is not None and not df.empty:
+        records = df.fillna("").to_dict(orient="records")
+        for r in records:
+            uid = str(r.get("주소_ID") or "").strip()
+            if not uid:
+                continue
+            if not fetched_at:
+                fetched_at = str(r.get("갱신일시") or "").strip()
+            try:
+                rt = float(r["현재온도(°C)"]) if str(r.get("현재온도(°C)", "")).strip() != "" else None
+            except Exception:
+                rt = None
+            try:
+                st_val = float(r["설정온도(°C)"]) if str(r.get("설정온도(°C)", "")).strip() != "" else None
+            except Exception:
+                st_val = None
+            units.append({
+                "id": uid,
+                "controller": str(r.get("컨트롤러") or ""),
+                "floor": str(r.get("층") or "기타"),
+                "group": str(r.get("그룹명") or "기타"),
+                "name": str(r.get("기기명") or uid),
+                "unit_type": str(r.get("기기유형") or "실내기"),
+                "power": str(r.get("전원") or "OFF"),
+                "mode": str(r.get("운전모드") or "-"),
+                "room_temp": rt,
+                "set_temp": st_val,
+                "fan": str(r.get("풍량") or "-"),
+                "lock": str(r.get("잠금") or ""),
+                "status": str(r.get("상태") or "🟢 정상"),
+            })
+    else:
+        source = "local_cache"
+        fetched_at, local_units = _read_local_hvac_fallback()
+        for u in local_units:
+            uid = str(u.get("주소_ID") or "").strip()
+            if not uid:
+                continue
+            units.append({
+                "id": uid,
+                "controller": str(u.get("컨트롤러") or ""),
+                "floor": str(u.get("층") or "기타"),
+                "group": str(u.get("그룹명") or "기타"),
+                "name": str(u.get("기기명") or uid),
+                "unit_type": str(u.get("기기유형") or "실내기"),
+                "power": str(u.get("전원") or "OFF"),
+                "mode": str(u.get("운전모드") or "-"),
+                "room_temp": u.get("현재온도(°C)"),
+                "set_temp": u.get("설정온도(°C)"),
+                "fan": str(u.get("풍량") or "-"),
+                "lock": str(u.get("잠금") or ""),
+                "status": str(u.get("상태") or "🟢 정상"),
+            })
+
+    # 그룹 집계
+    grp_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for u in units:
+        k = (u["floor"], u["group"])
+        g = grp_map.setdefault(k, {
+            "floor": u["floor"],
+            "group": u["group"],
+            "unit_ids": [],
+            "on_count": 0,
+            "off_count": 0,
+            "err_count": 0,
+            "r_temps": [],
+            "s_temps": [],
+            "modes": [],
+        })
+        g["unit_ids"].append(u["id"])
+        if u["power"] == "ON":
+            g["on_count"] += 1
+        else:
+            g["off_count"] += 1
+        if "오류" in u["status"]:
+            g["err_count"] += 1
+        if isinstance(u["room_temp"], (int, float)):
+            g["r_temps"].append(float(u["room_temp"]))
+        if isinstance(u["set_temp"], (int, float)):
+            g["s_temps"].append(float(u["set_temp"]))
+        if u["mode"] and u["mode"] != "-":
+            g["modes"].append(u["mode"])
+
+    groups: List[Dict[str, Any]] = []
+    for (_, _), g in sorted(grp_map.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        rts = g.pop("r_temps")
+        sts = g.pop("s_temps")
+        mds = g.pop("modes")
+        g["total"] = len(g["unit_ids"])
+        g["avg_room_temp"] = round(sum(rts) / len(rts), 1) if rts else None
+        g["avg_set_temp"] = round(sum(sts) / len(sts), 1) if sts else None
+        g["top_mode"] = max(set(mds), key=mds.count) if mds else "-"
+        groups.append(g)
+
+    q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+    recent_cmds: List[Dict[str, Any]] = []
+    if q_df is not None and not q_df.empty:
+        for r in q_df.tail(8).iloc[::-1].fillna("").to_dict(orient="records"):
+            recent_cmds.append({
+                "command_id": str(r.get("명령ID") or ""),
+                "requested_at": str(r.get("요청일시") or ""),
+                "actor": str(r.get("요청자") or ""),
+                "target_summary": str(r.get("대상요약") or ""),
+                "status": str(r.get("상태") or ""),
+                "executed_at": str(r.get("실행일시") or ""),
+                "result": str(r.get("실행결과") or ""),
+            })
+
+    temps = [float(u["room_temp"]) for u in units if isinstance(u["room_temp"], (int, float))]
+    on_cnt = sum(1 for u in units if u["power"] == "ON")
+    payload = {
+        "ok": True,
+        "source": source,
+        "fetched_at": fetched_at or "-",
+        "total": len(units),
+        "running": on_cnt,
+        "stopped": len(units) - on_cnt,
+        "avg_temp": round(sum(temps) / len(temps), 1) if temps else None,
+        "floors": sorted({u["floor"] for u in units}),
+        "groups": groups,
+        "units": units,
+        "recent_commands": recent_cmds,
+    }
+    with _HVAC_SNAP_LOCK:
+        _HVAC_SNAP_CACHE["ts"] = now_mono
+        _HVAC_SNAP_CACHE["payload"] = payload
+    return payload
+
+
+def enqueue_hvac_remote_command(
+    actor: str,
+    target_summary: str,
+    unit_ids: List[str],
+    power: Optional[str] = None,
+    mode: Optional[str] = None,
+    settemp: Optional[float] = None,
+    fanspeed: Optional[str] = None,
+) -> Dict[str, Any]:
+    """직원 요청 에어컨 제어 명령을 `에어컨_원격명령큐` 시트에 PENDING으로 등록합니다."""
+    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip()]
+    if not clean_ids:
+        return {"ok": False, "message": "제어할 에어컨 대상을 선택해 주세요."}
+
+    ctrl_payload: Dict[str, Any] = {}
+    if power and str(power).strip().upper() in ("ON", "OFF"):
+        ctrl_payload["power"] = str(power).strip().upper()
+    if mode and str(mode).strip() and str(mode).strip() != "변경안함":
+        ctrl_payload["mode"] = str(mode).strip()
+    if settemp is not None:
+        t_val = max(18.0, min(30.0, round(float(settemp) * 2.0) / 2.0))
+        ctrl_payload["settemp"] = t_val
+    if fanspeed and str(fanspeed).strip() and str(fanspeed).strip() != "변경안함":
+        ctrl_payload["fanspeed"] = str(fanspeed).strip()
+
+    if not ctrl_payload:
+        return {"ok": False, "message": "전원·온도·모드·풍량 중 최소 1개 설정이 필요합니다."}
+
+    now_str = kst_now().strftime("%Y-%m-%d %H:%M:%S")
+    cmd_id = f"CMD-{kst_now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:5].upper()}"
+    row = {
+        "명령ID": cmd_id,
+        "요청일시": now_str,
+        "요청자": (actor or "현장직원").strip(),
+        "출처": "QuickCheck",
+        "대상요약": (target_summary or f"{len(clean_ids)}대").strip()[:80],
+        "대상주소목록": ",".join(clean_ids),
+        "제어내용JSON": json.dumps(ctrl_payload, ensure_ascii=False),
+        "상태": "PENDING",
+        "실행일시": "",
+        "실행결과": "학원 PC(Ops Hub) 전달 대기중",
+    }
+    ok_a, msg_a = append_ws_row(SHEET_HVAC_QUEUE, row, columns=HVAC_QUEUE_COLUMNS)
+    with _HVAC_SNAP_LOCK:
+        _HVAC_SNAP_CACHE["ts"] = 0.0
+    return {
+        "ok": bool(ok_a),
+        "command_id": cmd_id,
+        "status": "PENDING",
+        "target_count": len(clean_ids),
+        "message": f"원격 제어 명령 등록 완료 ({cmd_id} · {msg_a})",
+    }
+
+
+def get_hvac_command_status(command_id: str) -> Dict[str, Any]:
+    cid = str(command_id or "").strip()
+    df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+    if df is None or df.empty:
+        return {"ok": False, "command_id": cid, "status": "UNKNOWN", "result": ""}
+    sub = df[df["명령ID"].astype(str).str.strip() == cid]
+    if sub.empty:
+        return {"ok": False, "command_id": cid, "status": "NOT_FOUND", "result": ""}
+    r = sub.iloc[-1].fillna("").to_dict()
+    return {
+        "ok": True,
+        "command_id": cid,
+        "status": str(r.get("상태") or "PENDING"),
+        "executed_at": str(r.get("실행일시") or ""),
+        "result": str(r.get("실행결과") or ""),
     }

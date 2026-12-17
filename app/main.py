@@ -47,8 +47,11 @@ from app.sheets_service import (
     build_bootstrap_payload,
     check_and_send_audit_reminder_cloud,
     check_visitor_parking_duplicate_today,
+    enqueue_hvac_remote_command,
     format_tickets_list,
     get_expected_auth_cfg,
+    get_hvac_command_status,
+    get_hvac_mobile_snapshot,
     get_instructor_parking_logs,
     get_kst_now,
     get_my_parking_status,
@@ -74,10 +77,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v4.7.3"
-APP_UPDATED_AT = "2026-12-17 11:15 KST"
+APP_VERSION = "v4.8.0"
+APP_UPDATED_AT = "2026-12-17 14:15 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.7.3")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="4.8.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -165,6 +168,16 @@ class ParkingPortalRegisterRequest(BaseModel):
     car_key: str = ""
     user_name: str = ""
     note: str = ""
+
+
+class HvacControlRequest(BaseModel):
+    actor: str = ""
+    target_summary: str = ""
+    unit_ids: List[str]
+    power: Optional[str] = None
+    mode: Optional[str] = None
+    settemp: Optional[float] = None
+    fanspeed: Optional[str] = None
 
 
 GENERIC_PLACEHOLDER_NAMES = {
@@ -377,6 +390,49 @@ def get_today_schedule(
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="당일 수업·강의실 조회는 직원·조교 인증이 필요합니다.")
     return get_daily_classroom_schedule(target_date_str=target_date, force_refresh=bool(refresh))
+
+
+@app.get("/api/hvac/status")
+def get_hvac_status(
+    request: Request,
+    refresh: bool = Query(default=False),
+    token: str = Query(default=""),
+):
+    """직원·조교 전용: 전 층 에어컨 상태 스냅샷 지연 조회(Ops Hub 시트 동기화 캐시 사용)."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 중앙제어는 직원·조교 인증이 필요합니다.")
+    return get_hvac_mobile_snapshot(force_refresh=bool(refresh))
+
+
+@app.post("/api/hvac/control")
+def post_hvac_control(req: HvacControlRequest, request: Request):
+    """직원·조교 전용: 에어컨 원격 제어 명령을 Ops Hub 명령큐에 등록합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 제어는 직원·조교 인증이 필요합니다.")
+    actor_nm = _require_real_name(req.actor, "작업자 실명")
+    res = enqueue_hvac_remote_command(
+        actor=actor_nm,
+        target_summary=req.target_summary,
+        unit_ids=req.unit_ids,
+        power=req.power,
+        mode=req.mode,
+        settemp=req.settemp,
+        fanspeed=req.fanspeed,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("message", "에어컨 명령 등록 실패"))
+    return res
+
+
+@app.get("/api/hvac/command/{command_id}")
+def get_hvac_cmd_status(command_id: str, request: Request, token: str = Query(default="")):
+    """직원·조교 전용: 원격 제어 명령 처리 상태(PENDING/DONE/ERROR) 조회."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="직원·조교 인증이 필요합니다.")
+    return get_hvac_command_status(command_id)
 
 
 @app.get("/api/stock/match")

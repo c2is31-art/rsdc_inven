@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v4.7.0 · 2026-12-17 01:40 KST</span>
+        <span id="appVersionBadge" class="brand-version">v4.8.0 · 2026-12-17 14:15 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -247,6 +247,33 @@
         <div id="scheduleEmptyRoomsBody" style="margin-top:8px;font-size:12px;color:#334155;">불러오는 중...</div>
       </details>
     </section>
+
+    <!-- TAB 6: 에어컨 중앙제어 (직원·조교 전용 · Lazy Load) -->
+    <section id="tab-hvac" class="tab-panel hidden">
+      <div class="card" style="padding:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+          <span style="font-size:13px;font-weight:800;color:#0F172A;">❄️ 전 층 에어컨 원격 관제</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="hvacSyncBadge" style="font-size:11px;font-weight:700;color:#475569;">대기중</span>
+            <button type="button" id="btnHvacRefresh" class="btn-secondary" style="min-height:32px;padding:0 9px;font-size:12px;">🔄</button>
+          </div>
+        </div>
+        <div id="hvacKpiBar" class="hvac-kpi-bar">불러오는 중...</div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="hvacSearchInput" type="search" class="text-input" placeholder="🔍 호실(601) · 구역(1관) · 기기명 검색" />
+          <button type="button" id="btnHvacAllOff" class="btn-secondary" style="flex-shrink:0;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;font-size:11.5px;padding:0 9px;">🌙 전층 OFF</button>
+        </div>
+        <div id="hvacFloorChips" class="floor-chips" style="margin-top:7px;"></div>
+        <div id="hvacCmdBanner" class="hvac-cmd-banner hidden"></div>
+      </div>
+
+      <div id="hvacGroupsContainer"></div>
+
+      <details id="hvacCmdHistoryBox" class="card" style="padding:10px;">
+        <summary style="font-size:12.5px;font-weight:800;color:#0F172A;cursor:pointer;">📜 최근 원격 제어 요청 이력 (터치하여 열기)</summary>
+        <div id="hvacCmdHistoryBody" style="margin-top:8px;font-size:11.5px;color:#334155;">-</div>
+      </details>
+    </section>
   </main>
 
   <!-- 마감실사 하단 고정 제출 바 -->
@@ -264,6 +291,7 @@
     <button type="button" class="nav-btn" data-tab="fault"><span class="nav-ico">🔧</span><span>고장신고</span></button>
     <button type="button" class="nav-btn" data-tab="stock"><span class="nav-ico">📦</span><span>재고조회</span></button>
     <button type="button" id="navScheduleBtn" class="nav-btn hidden" data-tab="schedule"><span class="nav-ico">🏫</span><span>수업·강의실</span></button>
+    <button type="button" id="navHvacBtn" class="nav-btn hidden" data-tab="hvac"><span class="nav-ico">❄️</span><span>냉난방</span></button>
   </nav>
 
   <!-- PIN 인증 · 실명 등록 모달 -->
