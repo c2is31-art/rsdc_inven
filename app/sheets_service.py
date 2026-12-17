@@ -2430,7 +2430,6 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "units": units,
         "room_hvac_map": room_hvac_map,
         "recent_commands": recent_cmds,
-        "schedules": load_hvac_user_schedules_mobile(),
     }
     with _HVAC_SNAP_LOCK:
         _HVAC_SNAP_CACHE["ts"] = now_mono
