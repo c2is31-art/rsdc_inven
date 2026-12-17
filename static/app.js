@@ -1529,9 +1529,30 @@
               <div style="font-size:12.5px;color:#334155;margin-top:3px;">
                 🕒 <b>${esc(c.수업시간 || "시간 미지정")}</b>${c.비고 ? ` &nbsp;│&nbsp; <span style="color:#B45309;font-weight:700;">${esc(c.비고)}</span>` : ""}
               </div>
+              ${
+                c.hvac_info
+                  ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;padding-top:6px;border-top:1px dashed #E2E8F0;font-size:11.5px;">
+                      <span>❄️ <b>${c.hvac_info.avg_temp ?? "-"}°C</b> · 가동 <b style="color:${c.hvac_info.on_count > 0 ? "#166534" : "#64748B"};">${c.hvac_info.on_count}/${c.hvac_info.total}대</b></span>
+                      <div style="display:flex;gap:4px;">
+                        <button type="button" class="hvac-mini-btn on sched-hvac-btn" style="min-height:28px;padding:0 8px;font-size:11px;" data-act="ON" data-room="${esc(c.hvac_info.room)}" data-ids='${esc(JSON.stringify(c.hvac_info.unit_ids || []))}'>❄️ 예냉ON</button>
+                        <button type="button" class="hvac-mini-btn off sched-hvac-btn" style="min-height:28px;padding:0 8px;font-size:11px;" data-act="OFF" data-room="${esc(c.hvac_info.room)}" data-ids='${esc(JSON.stringify(c.hvac_info.unit_ids || []))}'>⏹️ OFF</button>
+                      </div>
+                    </div>`
+                  : ""
+              }
             </div>`;
         })
         .join("");
+
+      box.querySelectorAll(".sched-hvac-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const act = btn.dataset.act;
+          const room = btn.dataset.room;
+          const ids = JSON.parse(btn.dataset.ids || "[]");
+          if (!confirm(`[${room}] 에어컨 ${ids.length}대 전원을 ${act} 할까요?`)) return;
+          submitHvacControl(ids, `${room} 수업준비 ${act}`, { power: act });
+        });
+      });
     }
 
     if (emptyBody && data.empty_rooms_by_slot) {
@@ -1661,6 +1682,18 @@
 
     if (syncBadge) {
       syncBadge.textContent = `${data.fetched_at || "-"}`;
+    }
+    const warnBanner = $("hvacSyncWarnBanner");
+    if (warnBanner) {
+      if (data.stale_warning) {
+        warnBanner.classList.remove("hidden");
+        const ageMin = data.snapshot_age_sec !== null && data.snapshot_age_sec !== undefined ? Math.floor(data.snapshot_age_sec / 60) : null;
+        warnBanner.textContent = ageMin !== null
+          ? `⚠️ 학원 PC(Ops Hub) 동기화가 ${ageMin}분 지연중입니다 (마지막 갱신: ${data.fetched_at}). 학원 PC 켜짐 여부를 확인하세요.`
+          : `⚠️ 학원 PC(Ops Hub) 실시간 스냅샷 미연결 상태입니다 (마지막: ${data.fetched_at || "없음"}).`;
+      } else {
+        warnBanner.classList.add("hidden");
+      }
     }
     if (kpiEl) {
       kpiEl.innerHTML = `

@@ -1286,12 +1286,26 @@ def submit_daily_audit_payload(
     on_time = (now_dt.hour, now_dt.minute) <= (dl_h, dl_m)
     dl_badge = f"✅ 마감기한({dl_str}) 내 정상 제출" if on_time else f"⏰ 마감기한({dl_str}) 경과 후 제출"
 
+    hvac_on_note = ""
+    try:
+        h_snap = get_hvac_mobile_snapshot(force_refresh=False)
+        h_on_units = [
+            f"{u.get('floor', '')} {u.get('name', '')}"
+            for u in (h_snap.get("units") or [])
+            if str(u.get("power") or "").upper() == "ON"
+        ]
+        if h_on_units:
+            hvac_on_note = f"\n- **❄️ 현재 가동중 에어컨 ({len(h_on_units)}대):** {', '.join(h_on_units[:8])}" + (f" 외 {len(h_on_units)-8}대" if len(h_on_units) > 8 else "")
+    except Exception:
+        hvac_on_note = ""
+
     dooray_body = (
         f"- **실사자 / 대상층:** `{auditor}` / `{floors_label}` ({today_s} {time_s} · {dl_badge})\n"
         f"- **금일 주요 사용량:**\n" + ("\n".join(summary_used[:10]) or "- 전일 대비 변동 없음") + "\n"
         + (f"- **🔄 층간 이동 내역:** {', '.join(transfer_msgs)}\n" if transfer_msgs else "")
         + (f"- **⚠️ 이상 급감:** {', '.join(abnormal_msgs)}\n" if abnormal_msgs else "")
         + "- **🚨 안전재고 미만 발주 필요 품목 목록:**\n" + "\n".join(low_lines[:8])
+        + hvac_on_note
     )
     ok_d, msg_d = send_dooray_message(
         title=f"[일일 마감실사 완료] {floors_label} ({auditor})",
@@ -2183,6 +2197,18 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         [f for f in floors_seen if f not in ("2층", "6층", "7층", "별관")]
     )
 
+    try:
+        r_hmap = get_hvac_mobile_snapshot(force_refresh=False).get("room_hvac_map") or {}
+    except Exception:
+        r_hmap = {}
+    for it in matched:
+        rk_raw = str(it.get("강의실_표준") or it.get("강의실") or "").strip()
+        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", rk_raw)
+        if m_rm and "별관" not in rk_raw:
+            rm_key = f"{m_rm.group(1)}호"
+            if rm_key in r_hmap:
+                it["hvac_info"] = r_hmap[rm_key]
+
     return {
         "ok": True,
         "target_date": t_date_iso,
@@ -2350,10 +2376,45 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
 
     temps = [float(u["room_temp"]) for u in units if isinstance(u["room_temp"], (int, float))]
     on_cnt = sum(1 for u in units if u["power"] == "ON")
+
+    snapshot_age_sec: Optional[int] = None
+    if fetched_at and fetched_at != "-":
+        try:
+            f_dt = datetime.strptime(fetched_at[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+            snapshot_age_sec = max(0, int((kst_now() - f_dt).total_seconds()))
+        except Exception:
+            snapshot_age_sec = None
+    stale_warning = bool(snapshot_age_sec is None or snapshot_age_sec > 300)
+
+    # 강의실별 공조 요약 매핑 (`수업·강의실` 카드 통합용)
+    room_buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for u in units:
+        if u["unit_type"] != "실내기":
+            continue
+        nm = str(u.get("name") or "")
+        if any(ex in nm for ex in ("복도", "교무", "사무", "화장실")):
+            continue
+        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", nm)
+        if m_rm:
+            room_buckets.setdefault(f"{m_rm.group(1)}호", []).append(u)
+
+    room_hvac_map: Dict[str, Dict[str, Any]] = {}
+    for rk, rlist in room_buckets.items():
+        r_temps = [float(x["room_temp"]) for x in rlist if isinstance(x["room_temp"], (int, float))]
+        room_hvac_map[rk] = {
+            "room": rk,
+            "total": len(rlist),
+            "on_count": sum(1 for x in rlist if x["power"] == "ON"),
+            "avg_temp": round(sum(r_temps) / len(r_temps), 1) if r_temps else None,
+            "unit_ids": [x["id"] for x in rlist if x.get("id")],
+        }
+
     payload = {
         "ok": True,
         "source": source,
         "fetched_at": fetched_at or "-",
+        "snapshot_age_sec": snapshot_age_sec,
+        "stale_warning": stale_warning,
         "total": len(units),
         "running": on_cnt,
         "stopped": len(units) - on_cnt,
@@ -2361,6 +2422,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "floors": sorted({u["floor"] for u in units}),
         "groups": groups,
         "units": units,
+        "room_hvac_map": room_hvac_map,
         "recent_commands": recent_cmds,
     }
     with _HVAC_SNAP_LOCK:
