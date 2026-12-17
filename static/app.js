@@ -55,6 +55,7 @@
     hvacData: null,
     hvacFloorFilter: "전체",
     hvacPollTimer: null,
+    hvacModalUnit: null,
   };
 
   // ---------------------------------------------------------------------------
@@ -1623,7 +1624,7 @@
           unit_ids: unitIds,
           power: payload.power || null,
           mode: payload.mode || null,
-          settemp: payload.settemp !== undefined && payload.settemp !== "" ? Number(payload.settemp) : null,
+          settemp: payload.settemp !== undefined && payload.settemp !== null && payload.settemp !== "" ? Number(payload.settemp) : null,
           fanspeed: payload.fanspeed || null,
         }),
       });
@@ -1751,7 +1752,10 @@
                   <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span></div>
                   <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
                 </div>
-                <button type="button" class="hvac-mini-btn ${u.power === "ON" ? "off" : "on"} hvac-unit-act-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="${u.power === "ON" ? "OFF" : "ON"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.power === "ON" ? "⏹️ 끄기" : "▶️ 켜기"}</button>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button type="button" class="hvac-mini-btn hvac-unit-edit-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-id="${esc(u.id)}">⚙️ 조정</button>
+                  <button type="button" class="hvac-mini-btn ${u.power === "ON" ? "off" : "on"} hvac-unit-act-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="${u.power === "ON" ? "OFF" : "ON"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.power === "ON" ? "⏹️ 끄기" : "▶️ 켜기"}</button>
+                </div>
               </div>`
             )
             .join("");
@@ -1808,6 +1812,12 @@
         });
       });
 
+      box.querySelectorAll(".hvac-unit-edit-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openHvacUnitModal(btn.dataset.id);
+        });
+      });
+
       box.querySelectorAll(".hvac-unit-act-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const act = btn.dataset.act;
@@ -1845,6 +1855,169 @@
             .join("")
         : `<span style="color:#94A3B8;">최근 원격 제어 이력이 없습니다.</span>`;
     }
+  }
+
+  function updateHvacModalConflictWarning() {
+    const warnEl = $("hvacUnitConflictWarn");
+    const u = state.hvacModalUnit;
+    if (!warnEl || !u) return;
+    const isVent = String(u.unit_type || "") === "전열교환기";
+    if (isVent) {
+      warnEl.classList.add("hidden");
+      warnEl.textContent = "";
+      return;
+    }
+    const selPower = $("hvacUnitPowerSel")?.value || "";
+    const selMode = $("hvacUnitModeSel")?.value || "";
+    if (selPower === "OFF") {
+      warnEl.classList.add("hidden");
+      warnEl.textContent = "";
+      return;
+    }
+    const targetMode = selMode || (selPower === "ON" || u.power === "ON" ? String(u.mode || "") : "");
+    if (targetMode !== "냉방" && targetMode !== "난방") {
+      warnEl.classList.add("hidden");
+      warnEl.textContent = "";
+      return;
+    }
+    const oppositeMode = targetMode === "냉방" ? "난방" : "냉방";
+    const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const conflicts = allUnits.filter(
+      (s) =>
+        String(s.id) !== String(u.id) &&
+        String(s.unit_type || "") !== "전열교환기" &&
+        s.floor === u.floor &&
+        s.group === u.group &&
+        s.power === "ON" &&
+        String(s.mode || "") === oppositeMode
+    );
+    if (!conflicts.length) {
+      warnEl.classList.add("hidden");
+      warnEl.textContent = "";
+      return;
+    }
+    const names = conflicts
+      .slice(0, 3)
+      .map((c) => c.name)
+      .join(", ");
+    const suffix = conflicts.length > 3 ? ` 외 ${conflicts.length - 3}대` : "";
+    warnEl.textContent = `⚠️ 동일 구역(${u.group}) 내 가동 중인 실내기(${names}${suffix})가 '${oppositeMode}' 운전 중입니다. LG 멀티V 실외기 모드 충돌에 주의하세요.`;
+    warnEl.classList.remove("hidden");
+  }
+
+  function openHvacUnitModal(uid) {
+    const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const u = allUnits.find((x) => String(x.id) === String(uid));
+    if (!u) {
+      showToast("기기 정보를 찾을 수 없습니다.");
+      return;
+    }
+    state.hvacModalUnit = u;
+    const isVent = String(u.unit_type || "") === "전열교환기";
+
+    if ($("hvacUnitModalTitle")) $("hvacUnitModalTitle").textContent = `⚙️ ${u.name} (${u.unit_type})`;
+    if ($("hvacUnitModalMeta")) {
+      $("hvacUnitModalMeta").textContent = `${u.floor} · ${u.group} · 현재 ${u.power} · ${u.mode || "-"} · ${u.fan || "-"} · 실내 ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)`;
+    }
+
+    const powerSel = $("hvacUnitPowerSel");
+    if (powerSel) {
+      powerSel.innerHTML = `<option value="">변경 안함 (현재 ${esc(u.power)})</option><option value="ON">ON (켜기)</option><option value="OFF">OFF (끄기)</option>`;
+      powerSel.value = "";
+    }
+
+    const modeSel = $("hvacUnitModeSel");
+    if (modeSel) {
+      const modes = isVent
+        ? [
+            ["", `모드유지 (현재 ${u.mode || "-"})`],
+            ["전열환기", "전열환기"],
+            ["일반환기", "일반환기"],
+            ["자동환기", "자동환기"],
+          ]
+        : [
+            ["", `모드유지 (현재 ${u.mode || "-"})`],
+            ["냉방", "냉방"],
+            ["난방", "난방"],
+            ["송풍", "송풍"],
+            ["자동", "자동"],
+          ];
+      modeSel.innerHTML = modes.map(([val, lbl]) => `<option value="${esc(val)}">${esc(lbl)}</option>`).join("");
+      modeSel.value = "";
+    }
+
+    const tempWrap = $("hvacUnitTempWrap");
+    const tempSel = $("hvacUnitTempSel");
+    if (tempWrap) tempWrap.classList.toggle("hidden", isVent);
+    if (tempSel) {
+      if (isVent) {
+        tempSel.innerHTML = `<option value="">온도 없음</option>`;
+        tempSel.value = "";
+      } else {
+        const tOpts = [`<option value="">온도유지 (현재 ${esc(u.set_temp ?? "-")}°C)</option>`];
+        for (let t = 18; t <= 30; t += 0.5) {
+          const val = Number.isInteger(t) ? String(t) : t.toFixed(1);
+          tOpts.push(`<option value="${val}">${val}°C</option>`);
+        }
+        tempSel.innerHTML = tOpts.join("");
+        tempSel.value = "";
+      }
+    }
+
+    const fanSel = $("hvacUnitFanSel");
+    if (fanSel) {
+      const fans = isVent
+        ? [
+            ["", `풍량유지 (현재 ${u.fan || "-"})`],
+            ["약", "약"],
+            ["중", "중"],
+            ["강", "강"],
+            ["자동", "자동"],
+            ["파워", "파워"],
+          ]
+        : [
+            ["", `풍량유지 (현재 ${u.fan || "-"})`],
+            ["약", "약"],
+            ["중", "중"],
+            ["강", "강"],
+            ["자동", "자동"],
+          ];
+      fanSel.innerHTML = fans.map(([val, lbl]) => `<option value="${esc(val)}">${esc(lbl)}</option>`).join("");
+      fanSel.value = "";
+    }
+
+    updateHvacModalConflictWarning();
+    $("hvacUnitModal")?.classList.remove("hidden");
+  }
+
+  function submitHvacUnitModal() {
+    const u = state.hvacModalUnit;
+    if (!u) return;
+    const isVent = String(u.unit_type || "") === "전열교환기";
+    const power = $("hvacUnitPowerSel")?.value || "";
+    const mode = $("hvacUnitModeSel")?.value || "";
+    const tempStr = isVent ? "" : $("hvacUnitTempSel")?.value || "";
+    const fan = $("hvacUnitFanSel")?.value || "";
+
+    if (!power && !mode && !tempStr && !fan) {
+      showToast("변경할 항목을 1개 이상 선택하세요.");
+      return;
+    }
+    const summaryParts = [];
+    if (power) summaryParts.push(power);
+    if (mode) summaryParts.push(mode);
+    if (tempStr) summaryParts.push(`${tempStr}°C`);
+    if (fan) summaryParts.push(`풍량 ${fan}`);
+    const summaryText = summaryParts.join(" · ");
+    if (!confirm(`[${u.name}] 단독으로 '${summaryText}' 설정을 적용할까요?`)) return;
+
+    $("hvacUnitModal")?.classList.add("hidden");
+    submitHvacControl([u.id], `${u.name} ${summaryParts.join(" ")}`, {
+      power: power || null,
+      mode: mode || null,
+      settemp: tempStr ? Number(tempStr) : null,
+      fanspeed: fan || null,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -2345,6 +2518,15 @@
 
     if ($("btnHvacRefresh")) $("btnHvacRefresh").addEventListener("click", () => loadHvacStatus(true));
     if ($("hvacSearchInput")) $("hvacSearchInput").addEventListener("input", renderHvacTab);
+    if ($("btnHvacUnitCancel")) $("btnHvacUnitCancel").addEventListener("click", () => $("hvacUnitModal")?.classList.add("hidden"));
+    if ($("hvacUnitModal")) {
+      $("hvacUnitModal").addEventListener("click", (e) => {
+        if (e.target === $("hvacUnitModal")) $("hvacUnitModal").classList.add("hidden");
+      });
+    }
+    if ($("hvacUnitModeSel")) $("hvacUnitModeSel").addEventListener("change", updateHvacModalConflictWarning);
+    if ($("hvacUnitPowerSel")) $("hvacUnitPowerSel").addEventListener("change", updateHvacModalConflictWarning);
+    if ($("btnHvacUnitApply")) $("btnHvacUnitApply").addEventListener("click", submitHvacUnitModal);
     if ($("btnHvacAllOff")) {
       $("btnHvacAllOff").addEventListener("click", () => {
         const units = (state.hvacData && state.hvacData.units) || [];

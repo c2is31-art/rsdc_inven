@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.1 · 2026-12-17 15:05 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.2 · 2026-12-17 15:15 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -395,6 +395,44 @@
       <div id="parkingReqMsg" style="font-size:12px;font-weight:700;margin-top:6px;"></div>
       <div style="display:flex;gap:8px;margin-top:10px;">
         <button type="button" id="btnParkingSubmit" class="btn-primary" style="flex:1;">📨 변경 요청 접수 (Ops Hub 전송)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hvacUnitModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hvacUnitModalTitle">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <div>
+          <h3 id="hvacUnitModalTitle" style="margin:0;font-size:15px;">⚙️ 개별 기기 상세 제어</h3>
+          <div id="hvacUnitModalMeta" class="muted" style="font-size:11.5px;margin-top:2px;"></div>
+        </div>
+        <button type="button" id="btnHvacUnitCancel" class="hvac-mini-btn" style="min-height:28px;padding:0 10px;">닫기</button>
+      </div>
+      <div id="hvacUnitConflictWarn" class="hidden" style="background:#FFF7ED;border:1px solid #FDBA74;color:#9A3412;border-radius:2px;padding:8px 10px;font-size:11.5px;font-weight:700;margin-bottom:10px;line-height:1.4;"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+        <label style="font-size:11.5px;font-weight:700;color:#334155;">
+          전원
+          <select id="hvacUnitPowerSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:36px;">
+            <option value="">변경 안함</option>
+            <option value="ON">ON (켜기)</option>
+            <option value="OFF">OFF (끄기)</option>
+          </select>
+        </label>
+        <label style="font-size:11.5px;font-weight:700;color:#334155;">
+          운전모드
+          <select id="hvacUnitModeSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:36px;"></select>
+        </label>
+        <label id="hvacUnitTempWrap" style="font-size:11.5px;font-weight:700;color:#334155;">
+          희망온도 (18~30°C)
+          <select id="hvacUnitTempSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:36px;"></select>
+        </label>
+        <label style="font-size:11.5px;font-weight:700;color:#334155;">
+          풍량
+          <select id="hvacUnitFanSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:36px;"></select>
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button type="button" id="btnHvacUnitApply" class="btn-primary" style="flex:1;">✅ 이 기기만 제어 전송</button>
       </div>
     </div>
   </div>
