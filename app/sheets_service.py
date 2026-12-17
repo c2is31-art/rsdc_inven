@@ -2244,6 +2244,14 @@ HVAC_SCHEDULES_COLUMNS: List[str] = [
     "실행시각", "동작", "운전모드", "희망온도", "풍량",
     "대상요약", "대상주소목록", "활성여부", "최근실행일시", "최근결과",
 ]
+EXCLUDED_HVAC_UNIT_IDS = frozenset({"67F-80"})
+EXCLUDED_HVAC_UNIT_NAMES = frozenset({"사업부1_50", "사업부1"})
+
+
+def _is_excluded_hvac_unit(uid: str, name: str = "") -> bool:
+    return str(uid or "").strip() in EXCLUDED_HVAC_UNIT_IDS or str(name or "").strip() in EXCLUDED_HVAC_UNIT_NAMES
+
+
 _HVAC_SNAP_LOCK = threading.Lock()
 _HVAC_SNAP_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _HVAC_SNAP_TTL_SEC = 25.0
@@ -2276,7 +2284,8 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         records = df.fillna("").to_dict(orient="records")
         for r in records:
             uid = str(r.get("주소_ID") or "").strip()
-            if not uid:
+            uname = str(r.get("기기명") or uid).strip()
+            if not uid or _is_excluded_hvac_unit(uid, uname):
                 continue
             if not fetched_at:
                 fetched_at = str(r.get("갱신일시") or "").strip()
@@ -2313,7 +2322,8 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         fetched_at, local_units = _read_local_hvac_fallback()
         for u in local_units:
             uid = str(u.get("주소_ID") or "").strip()
-            if not uid:
+            uname = str(u.get("기기명") or uid).strip()
+            if not uid or _is_excluded_hvac_unit(uid, uname):
                 continue
             st_txt = str(u.get("상태") or "🟢 정상")
             m_err = re.search(r"오류\(([^)]+)\)", st_txt)
@@ -2462,7 +2472,7 @@ def enqueue_hvac_remote_command(
     fanspeed: Optional[str] = None,
 ) -> Dict[str, Any]:
     """직원 요청 에어컨 제어 명령을 `에어컨_원격명령큐` 시트에 PENDING으로 등록합니다."""
-    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip()]
+    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip() and not _is_excluded_hvac_unit(str(x).strip())]
     if not clean_ids:
         return {"ok": False, "message": "제어할 에어컨 대상을 선택해 주세요."}
 
@@ -2570,7 +2580,7 @@ def create_hvac_user_schedule_mobile(
     settemp: Optional[float] = None,
     fanspeed: Optional[str] = None,
 ) -> Dict[str, Any]:
-    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip()]
+    clean_ids = [str(x).strip() for x in (unit_ids or []) if str(x).strip() and not _is_excluded_hvac_unit(str(x).strip())]
     if not clean_ids:
         return {"ok": False, "message": "예약 대상 에어컨을 선택해 주세요."}
     pwr = str(action_power or "OFF").strip().upper()
