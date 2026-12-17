@@ -28,10 +28,12 @@
       z-index: 20;
       background: #0F172A;
       color: #FFFFFF;
-      padding: 10px 16px;
+      padding: 10px 14px;
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 6px 8px;
       border-bottom: 3px solid #2563EB;
     }
     .brand {
@@ -40,9 +42,11 @@
       gap: 10px;
       font-weight: 800;
       font-size: 15px;
+      flex-shrink: 0;
     }
     .brand-bi-logo {
-      height: 28px;
+      height: 26px;
+      max-width: 145px;
       width: auto;
       display: block;
       object-fit: contain;
@@ -50,7 +54,13 @@
     @media (min-width: 640px) {
       .brand-bi-logo {
         height: 34px;
+        max-width: none;
       }
+    }
+    @media (max-width: 440px) {
+      .brand-bi-logo { max-width: 128px; height: 24px; }
+      .pill-status { font-size: 10.5px; padding: 4px 6px; }
+      .btn-mini { font-size: 11px; padding: 5px 7px; }
     }
     .kiosk-bi-banner {
       background: #0F172A;
@@ -74,7 +84,8 @@
     .top-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      flex-shrink: 0;
     }
     .pill-status {
       font-size: 11px;
@@ -84,6 +95,8 @@
       background: #1E293B;
       color: #E2E8F0;
       border: 1px solid #334155;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .btn-mini {
       background: #1E293B;
@@ -94,6 +107,8 @@
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .container {
       max-width: 680px;
@@ -272,7 +287,6 @@
   <header class="top-bar">
     <div class="brand">
       <img src="/static/icons/russel_daechi_bi.png" alt="러셀 대치학원" class="brand-bi-logo" />
-      <span id="portalTitle">주차등록</span>
     </div>
     <div class="top-actions">
       <span id="wakeStatusPill" class="pill-status">🟡 화면유지 대기</span>
@@ -426,6 +440,6 @@
     </div>
   </div>
 
-  <script src="/static/parking_portal.js?v=4.7.1"></script>
+  <script src="/static/parking_portal.js?v=4.7.3"></script>
 </body>
 </html>

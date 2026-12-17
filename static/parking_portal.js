@@ -111,12 +111,47 @@
     }
   }
 
-  function toggleFullscreen() {
+  function getFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement || null;
+  }
+
+  function syncFullscreenButton() {
+    const btn = $("btnFullscreen");
+    if (!btn) return;
+    btn.textContent = getFullscreenElement() ? "✕ 전체화면 종료" : "⛶ 전체화면";
+  }
+
+  async function toggleFullscreen() {
     const el = document.documentElement;
-    if (!document.fullscreenElement && el.requestFullscreen) {
-      el.requestFullscreen().catch(() => null);
-    } else if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => null);
+    const active = getFullscreenElement();
+    try {
+      if (!active) {
+        if (el.requestFullscreen) {
+          try {
+            await el.requestFullscreen({ navigationUI: "hide" });
+          } catch {
+            await el.requestFullscreen();
+          }
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+        } else if (el.msRequestFullscreen) {
+          await el.msRequestFullscreen();
+        } else {
+          alert("이 브라우저에서는 전체화면 API를 직접 지원하지 않습니다.\n브라우저 메뉴의 [홈 화면에 추가]로 실행하면 전체화면 키오스크로 열립니다.");
+        }
+      } else {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          await document.webkitExitFullscreen();
+        } else if (document.msExitFullscreen) {
+          await document.msExitFullscreen();
+        }
+      }
+    } catch {
+      alert("전체화면 전환이 브라우저에서 차단되었습니다.\n화면 터치 후 다시 누르거나, 브라우저 메뉴 → [홈 화면에 추가]를 이용해 주세요.");
+    } finally {
+      syncFullscreenButton();
     }
   }
 
@@ -130,14 +165,17 @@
     $("btnAdminUnlock").classList.add("hidden");
     $("btnInstructorLogout").classList.add("hidden");
 
+    const titleEl = $("portalTitle");
     if (!state.token || !state.role) {
-      $("portalTitle").textContent = "러셀대치 주차등록";
+      document.title = "러셀대치 주차등록";
+      if (titleEl) titleEl.textContent = "러셀대치 주차등록";
       $("viewLogin").classList.remove("hidden");
       return;
     }
 
     if (state.role === "visitor_parking") {
-      $("portalTitle").textContent = "방문객 1시간 무료주차 키오스크";
+      document.title = "방문객 1시간 무료주차 키오스크";
+      if (titleEl) titleEl.textContent = "방문객 1시간 무료주차 키오스크";
       $("viewVisitor").classList.remove("hidden");
       $("btnAdminUnlock").classList.remove("hidden");
       requestWakeLock();
@@ -146,7 +184,8 @@
     }
 
     if (state.role === "instructor_parking") {
-      $("portalTitle").textContent = "강사 전용 무한 주차등록";
+      document.title = "강사 전용 무한 주차등록";
+      if (titleEl) titleEl.textContent = "강사 전용 무한 주차등록";
       const subjTag = state.subject ? ` (${state.subject})` : "";
       $("instructorWelcome").textContent = `👨‍🏫 ${state.userName || "강사"}님${subjTag} · 무한 주차등록`;
       $("viewInstructor").classList.remove("hidden");
@@ -634,6 +673,9 @@
     $("btnInstRefreshLogs").addEventListener("click", loadInstructorLogs);
 
     $("btnFullscreen").addEventListener("click", toggleFullscreen);
+    document.addEventListener("fullscreenchange", syncFullscreenButton);
+    document.addEventListener("webkitfullscreenchange", syncFullscreenButton);
+    syncFullscreenButton();
     $("btnAdminUnlock").addEventListener("click", () => {
       $("adminUnlockErr").textContent = "";
       $("adminUnlockModal").classList.remove("hidden");

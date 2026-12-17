@@ -1,4 +1,4 @@
-const CACHE_NAME = "rsdc-inven-v4.7.1";
+const CACHE_NAME = "rsdc-inven-v4.7.3";
 const APP_SHELL = [
   "/",
   "/static/styles.css",
