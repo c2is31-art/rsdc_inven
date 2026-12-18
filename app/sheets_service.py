@@ -2232,7 +2232,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
 # 직원·조교 전용 에어컨 중앙제어 원격 브릿지 (Lazy Load · 방식 B)
 # -----------------------------------------------------------------------------
 HVAC_SNAPSHOT_COLUMNS: List[str] = [
-    "갱신일시", "주소_ID", "컨트롤러", "층", "그룹명", "기기명", "기기유형",
+    "갱신일시", "주소_ID", "컨트롤러", "층", "그룹명", "기기명", "기기유형", "실외기",
     "전원", "운전모드", "현재온도(°C)", "설정온도(°C)", "풍량", "잠금", "상태",
 ]
 HVAC_QUEUE_COLUMNS: List[str] = [
@@ -2309,6 +2309,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "group": str(r.get("그룹명") or "기타"),
                 "name": str(r.get("기기명") or uid),
                 "unit_type": str(r.get("기기유형") or "실내기"),
+                "odu": str(r.get("실외기") or "-").strip() or "-",
                 "power": str(r.get("전원") or "OFF"),
                 "mode": str(r.get("운전모드") or "-"),
                 "room_temp": rt,
@@ -2337,6 +2338,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "group": str(u.get("그룹명") or "기타"),
                 "name": str(u.get("기기명") or uid),
                 "unit_type": str(u.get("기기유형") or "실내기"),
+                "odu": str(u.get("실외기") or "-").strip() or "-",
                 "power": str(u.get("전원") or "OFF"),
                 "mode": str(u.get("운전모드") or "-"),
                 "room_temp": u.get("현재온도(°C)"),
@@ -2356,6 +2358,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "floor": u["floor"],
             "group": u["group"],
             "unit_ids": [],
+            "odus": [],
             "on_count": 0,
             "off_count": 0,
             "err_count": 0,
@@ -2365,6 +2368,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "modes": [],
         })
         g["unit_ids"].append(u["id"])
+        odu_val = str(u.get("odu") or "").strip()
+        if odu_val and odu_val != "-" and odu_val not in g["odus"]:
+            g["odus"].append(odu_val)
         if u["power"] == "ON":
             g["on_count"] += 1
         else:
@@ -2453,6 +2459,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "error_count": sum(1 for u in units if u.get("is_error") or "오류" in str(u.get("status") or "")),
         "avg_temp": round(sum(temps) / len(temps), 1) if temps else None,
         "floors": sorted({u["floor"] for u in units}),
+        "odus": sorted({u["odu"] for u in units if u.get("odu") and u["odu"] != "-"}),
         "groups": groups,
         "units": units,
         "room_hvac_map": room_hvac_map,

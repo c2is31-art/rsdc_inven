@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import pandas as pd
 
 QC_ROOT = Path(__file__).resolve().parent.parent
 if str(QC_ROOT) not in sys.path:
@@ -78,6 +79,34 @@ class QuickCheckRegressionTests(unittest.TestCase):
                 r_sched = self.client.get("/api/schedule/today?target_date=2027-01-02&token=test")
                 self.assertEqual(r_sched.status_code, 200)
                 self.assertEqual(r_sched.json().get("target_date"), "2027-01-02")
+
+    def test_hvac_snapshot_exposes_odu_fields(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-19 08:35:00",
+                "주소_ID": "2F-6",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "201호",
+                "기기명": "201-5",
+                "기기유형": "실내기",
+                "실외기": "odu[00]",
+                "전원": "ON",
+                "운전모드": "냉방",
+                "현재온도(°C)": "24.0",
+                "설정온도(°C)": "22.0",
+                "풍량": "강",
+                "잠금": "",
+                "상태": "🟢 정상",
+            }
+        ])
+        with patch.object(sheets_service, "read_ws_df", return_value=sample_rows):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+        self.assertIn("odu[00]", snap.get("odus", []))
+        self.assertEqual(snap["units"][0]["odu"], "odu[00]")
+        self.assertEqual(snap["groups"][0]["odus"], ["odu[00]"])
 
 
 if __name__ == "__main__":

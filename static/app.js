@@ -55,6 +55,7 @@
     hvacLoadedAt: 0,
     hvacData: null,
     hvacFloorFilter: "전체",
+    hvacOduFilter: "전체",
     hvacPollTimer: null,
     hvacModalUnit: null,
     portraits: null,
@@ -1804,6 +1805,20 @@
       });
     }
 
+    const oduSel = $("hvacOduFilter");
+    if (oduSel) {
+      const oduList = (data.odus && data.odus.length) ? data.odus : Array.from(new Set(allUnits.map((u) => u.odu).filter((x) => x && x !== "-"))).sort();
+      if (state.hvacOduFilter !== "전체" && !oduList.includes(state.hvacOduFilter)) state.hvacOduFilter = "전체";
+      oduSel.innerHTML = `<option value="전체">실외기(ODU): 전체 계통 (${oduList.length}개)</option>` + oduList.map((o) => `<option value="${esc(o)}"${state.hvacOduFilter === o ? " selected" : ""}>실외기: ${esc(o)}</option>`).join("");
+      if (!oduSel.dataset.bound) {
+        oduSel.dataset.bound = "1";
+        oduSel.addEventListener("change", () => {
+          state.hvacOduFilter = oduSel.value || "전체";
+          renderHvacTab();
+        });
+      }
+    }
+
     const kw = ($("hvacSearchInput") ? $("hvacSearchInput").value : "").trim().toLowerCase();
     const groups = (data.groups || []).filter((g) => {
       if (state.hvacFloorFilter === "오류") {
@@ -1811,12 +1826,16 @@
       } else if (state.hvacFloorFilter !== "전체" && g.floor !== state.hvacFloorFilter) {
         return false;
       }
+      const unitsInGrp = allUnits.filter((u) => u.floor === g.floor && u.group === g.group);
+      if (state.hvacOduFilter !== "전체" && !unitsInGrp.some((u) => u.odu === state.hvacOduFilter)) {
+        return false;
+      }
       if (kw) {
-        const hay = `${g.floor} ${g.group} ${(g.err_codes || []).join(" ")}`.toLowerCase();
-        const unitsInGrp = allUnits.filter((u) => u.floor === g.floor && u.group === g.group);
+        const hay = `${g.floor} ${g.group} ${(g.odus || []).join(" ")} ${(g.err_codes || []).join(" ")}`.toLowerCase();
         const unitMatch = unitsInGrp.some(
           (u) =>
             String(u.name || "").toLowerCase().includes(kw) ||
+            String(u.odu || "").toLowerCase().includes(kw) ||
             String(u.status || "").toLowerCase().includes(kw) ||
             extractUnitErrCode(u).toLowerCase().includes(kw)
         );
@@ -1840,7 +1859,9 @@
 
       box.innerHTML = groups
         .map((g, idx) => {
-          const uList = [...(unitsByKey[`${g.floor}||${g.group}`] || [])].sort((a, b) => {
+          const uRaw = unitsByKey[`${g.floor}||${g.group}`] || [];
+          const uFiltered = state.hvacOduFilter !== "전체" ? uRaw.filter((u) => u.odu === state.hvacOduFilter) : uRaw;
+          const uList = [...uFiltered].sort((a, b) => {
             const ae = extractUnitErrCode(a) ? 0 : 1;
             const be = extractUnitErrCode(b) ? 0 : 1;
             return ae - be;
@@ -1854,9 +1875,10 @@
               const errBadge = errCode
                 ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">🚨 ${esc(errCode)}</span>`
                 : "";
+              const oduTag = u.odu && u.odu !== "-" ? ` · ${esc(u.odu)}` : "";
               return `<div class="hvac-unit-pill" style="${errStyle}">
                 <div style="min-width:0;flex:1;">
-                  <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)})</span>${errBadge}</div>
+                  <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${errBadge}</div>
                   <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
@@ -1875,7 +1897,7 @@
             <div class="card hvac-grp-card" data-grp-idx="${idx}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <div>
-                  <div style="font-size:14px;font-weight:800;color:#0F172A;">${esc(g.group)}</div>
+                  <div style="font-size:14px;font-weight:800;color:#0F172A;">${esc(g.group)}${(g.odus && g.odus.length) ? ` <span style="font-size:11px;font-weight:700;color:#0369A1;">[${esc(g.odus.join(", "))}]</span>` : ""}</div>
                   <div style="font-size:11.5px;color:#475569;">${esc(g.floor)} · 가동 <b style="color:${g.on_count > 0 ? "#166534" : "#64748B"};">${g.on_count}/${g.total}대</b> · 실내 ${g.avg_room_temp ?? "-"}°C · 설정 ${g.avg_set_temp ?? "-"}°C (${esc(g.top_mode)})</div>
                 </div>
                 ${g.err_count > 0 ? `<span class="badge badge-danger">오류 ${g.err_count}${esc(grpErrCodes)}</span>` : ""}
@@ -2024,12 +2046,15 @@
     }
     const oppositeMode = targetMode === "냉방" ? "난방" : "냉방";
     const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const uOdu = String(u.odu || "").trim();
+    const useOduScope = Boolean(uOdu && uOdu !== "-" && uOdu !== "VENT");
     const conflicts = allUnits.filter(
       (s) =>
         String(s.id) !== String(u.id) &&
         String(s.unit_type || "") !== "전열교환기" &&
-        s.floor === u.floor &&
-        s.group === u.group &&
+        (useOduScope
+          ? (s.controller === u.controller && String(s.odu || "").trim() === uOdu)
+          : (s.floor === u.floor && s.group === u.group)) &&
         s.power === "ON" &&
         String(s.mode || "") === oppositeMode
     );
@@ -2043,7 +2068,8 @@
       .map((c) => c.name)
       .join(", ");
     const suffix = conflicts.length > 3 ? ` 외 ${conflicts.length - 3}대` : "";
-    warnEl.textContent = `⚠️ 동일 구역(${u.group}) 내 가동 중인 실내기(${names}${suffix})가 '${oppositeMode}' 운전 중입니다. LG 멀티V 실외기 모드 충돌에 주의하세요.`;
+    const scopeTxt = useOduScope ? `동일 실외기(${uOdu})` : `동일 구역(${u.group})`;
+    warnEl.textContent = `⚠️ ${scopeTxt} 내 가동 중인 실내기(${names}${suffix})가 '${oppositeMode}' 운전 중입니다. LG 멀티V 실외기 모드 충돌에 주의하세요.`;
     warnEl.classList.remove("hidden");
   }
 
