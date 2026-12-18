@@ -1209,3 +1209,39 @@ textarea {
   padding: 4px 6px;
   border-bottom: 1px solid #e2e8f0;
 }
+.sched-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 4px;
+  object-fit: cover;
+  object-position: 50% 18%;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  flex-shrink: 0;
+}
+.sched-avatar.is-group {
+  width: 40px;
+  object-fit: contain;
+}
+.sched-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+}
+.sched-tag-blue { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+.sched-tag-amber { background: #fef3c7; border-color: #fcd34d; color: #b45309; }
+.sched-tag-cancel { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+.sched-tag-violet { background: #ede9fe; border-color: #c4b5fd; color: #6d28d9; }
+.sched-tag-teal { background: #ccfbf1; border-color: #5eead4; color: #0f766e; }
+.sched-card.is-canceled { opacity: 0.72; }
+.sched-empty-chip.is-now {
+  background: #dcfce7;
+  border-color: #4ade80;
+  color: #166534;
+  font-weight: 800;
+}

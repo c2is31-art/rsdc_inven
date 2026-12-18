@@ -13,8 +13,25 @@
     visitorBusy: false,
     wakeLock: null,
     resetTimer: null,
+    idleResetTimer: null,
     keepAliveTimer: null,
   };
+  const VISITOR_IDLE_RESET_MS = 45000;
+
+  function bumpVisitorIdleTimer() {
+    if (state.idleResetTimer) {
+      clearTimeout(state.idleResetTimer);
+      state.idleResetTimer = null;
+    }
+    if (state.role !== "visitor_parking") return;
+    const hasPending = Boolean(state.visitorDigits) || ($("visitorResultBox") && !$("visitorResultBox").classList.contains("hidden"));
+    if (!hasPending) return;
+    state.idleResetTimer = setTimeout(() => {
+      if ($("visitorOverlay") && $("visitorOverlay").classList.contains("hidden")) {
+        resetVisitorKiosk();
+      }
+    }, VISITOR_IDLE_RESET_MS);
+  }
 
   function $(id) {
     return document.getElementById(id);
@@ -225,6 +242,7 @@
       state.visitorDigits += key;
     }
     updatePlateDisplay();
+    bumpVisitorIdleTimer();
   }
 
   function showVisitorOverlay(title, desc, isWarn = false) {
@@ -256,6 +274,10 @@
     $("visitorVehicleList").innerHTML = "";
     $("visitorError").textContent = "";
     state.visitorDigits = "";
+    if (state.idleResetTimer) {
+      clearTimeout(state.idleResetTimer);
+      state.idleResetTimer = null;
+    }
     updatePlateDisplay();
   }
 
@@ -304,6 +326,7 @@
         return;
       }
       $("visitorResultBox").classList.remove("hidden");
+      bumpVisitorIdleTimer();
       $("visitorVehicleList").innerHTML = vehicles
         .map(
           (v, idx) => `
@@ -459,6 +482,9 @@
     });
     document.addEventListener("contextmenu", (e) => {
       if (state.role === "visitor_parking") e.preventDefault();
+    });
+    ["touchstart", "click"].forEach((ev) => {
+      document.addEventListener(ev, bumpVisitorIdleTimer, { passive: true });
     });
 
     startKeepAlivePing();

@@ -57,6 +57,8 @@
     hvacFloorFilter: "전체",
     hvacPollTimer: null,
     hvacModalUnit: null,
+    portraits: null,
+    portraitsLoading: false,
   };
 
   // ---------------------------------------------------------------------------
@@ -1406,6 +1408,7 @@
       openAuthModal();
       return;
     }
+    ensurePortraitsLoaded();
     const targetD = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || state.today || getTodayKstIso();
     state.scheduleDate = targetD;
     if ($("scheduleDateInput")) $("scheduleDateInput").value = targetD;
@@ -1426,6 +1429,51 @@
         listBox.innerHTML = `<div class="card" style="color:#DC2626;font-weight:700;">❌ 수업 시간표 조회 실패: ${esc(err.message)}</div>`;
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 사이니지 강사진 썸네일(81명) 지연 로드 · 이름 매칭
+  // ---------------------------------------------------------------------------
+  async function ensurePortraitsLoaded() {
+    if (state.portraits || state.portraitsLoading || !state.authenticated) return;
+    state.portraitsLoading = true;
+    try {
+      const res = await apiFetch("/api/signage/portraits");
+      state.portraits = res && res.portraits ? res : { portraits: {}, aliases: {}, group_names: [] };
+      if (state.tab === "schedule" && state.scheduleData) renderScheduleTab();
+    } catch {
+      state.portraits = { portraits: {}, aliases: {}, group_names: [] };
+    } finally {
+      state.portraitsLoading = false;
+    }
+  }
+
+  function resolvePortrait(rawName) {
+    const bundle = state.portraits;
+    if (!bundle || !bundle.portraits) return null;
+    const first = String(rawName || "").split("\n")[0].trim();
+    const key = first.replace(/\s+/g, "").replace(/,/g, "·").replace(/&/g, "·");
+    if (!key || key === "-") return null;
+    const canon = bundle.portraits[key] ? key : (bundle.aliases && bundle.aliases[key]) || "";
+    if (canon && bundle.portraits[canon]) {
+      return { src: bundle.portraits[canon], isGroup: (bundle.group_names || []).includes(canon) };
+    }
+    const base = key.replace(/\(.*\)$/, "");
+    if (base && base !== key && bundle.portraits[base]) return { src: bundle.portraits[base], isGroup: false };
+    return null;
+  }
+
+  function classifyClassBadges(c) {
+    const txt = `${c.비고 || ""} ${c.과목 || ""} ${c.선생님 || ""}`;
+    const out = [];
+    if (txt.includes("휴강")) out.push(['sched-tag-cancel', '휴강']);
+    if (txt.includes("보강")) out.push(['sched-tag-amber', '보강']);
+    if (txt.includes("설명회")) out.push(['sched-tag-violet', '설명회']);
+    if (txt.includes("특강")) out.push(['sched-tag-blue', '특강']);
+    if (txt.includes("라이브")) out.push(['sched-tag-teal', '라이브']);
+    return out
+      .map(([cls, lbl]) => `<span class="sched-tag ${cls}">${esc(lbl)}</span>`)
+      .join("");
   }
 
   function renderScheduleTab() {
@@ -1515,18 +1563,26 @@
         .map((c) => {
           const stKey = c.status || "scheduled";
           const stTxt = statusLabel[stKey] || "배정";
+          const pInfo = resolvePortrait(c.선생님);
+          const avatarHtml = pInfo
+            ? `<img class="sched-avatar${pInfo.isGroup ? " is-group" : ""}" src="${pInfo.src}" alt="${esc(c.선생님 || "")}" loading="lazy" />`
+            : "";
+          const tagsHtml = classifyClassBadges(c);
+          const isCanceled = String(c.비고 || "").includes("휴강");
           return `
-            <div class="sched-card ${esc(stKey)}">
+            <div class="sched-card ${esc(stKey)}${isCanceled ? " is-canceled" : ""}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                   <span class="sched-room-badge">${esc(c.강의실_표준 || c.강의실 || "-")}</span>
                   <span class="sched-slot-badge">${esc(c.시간대구분 || "-")}</span>
                   ${c.층 ? `<span style="font-size:11.5px;font-weight:700;color:#475569;">${esc(c.층)}</span>` : ""}
+                  ${tagsHtml}
                 </div>
                 <span class="sched-live-badge ${esc(stKey)}">${esc(stTxt)}</span>
               </div>
-              <div style="font-size:15px;font-weight:800;color:#0F172A;">
-                ${esc(c.과목 || "단과")} · ${esc(c.선생님 || "-")}
+              <div style="display:flex;align-items:center;gap:8px;font-size:15px;font-weight:800;color:#0F172A;">
+                ${avatarHtml}
+                <span>${esc(c.과목 || "단과")} · ${esc(c.선생님 || "-")}</span>
               </div>
               <div style="font-size:12.5px;color:#334155;margin-top:3px;">
                 🕒 <b>${esc(c.수업시간 || "시간 미지정")}</b>${c.비고 ? ` &nbsp;│&nbsp; <span style="color:#B45309;font-weight:700;">${esc(c.비고)}</span>` : ""}
@@ -1558,14 +1614,17 @@
     }
 
     if (emptyBody && data.empty_rooms_by_slot) {
+      const kstHour = Number(String(data.server_time_kst || "").slice(11, 13));
+      const nowSlot = !isNaN(kstHour) ? (kstHour < 13 ? "오전" : (kstHour < 18 ? "오후" : "저녁")) : "";
       const slotOrder = ["오전", "오후", "저녁"];
       emptyBody.innerHTML = slotOrder
         .map((sl) => {
+          const isNow = sl === nowSlot;
           const rms = data.empty_rooms_by_slot[sl] || [];
           const chips = rms.length
-            ? rms.map((r) => `<span class="sched-empty-chip">${esc(r)}</span>`).join("")
+            ? rms.map((r) => `<span class="sched-empty-chip${isNow ? " is-now" : ""}">${esc(r)}</span>`).join("")
             : `<span style="color:#94A3B8;">여유 강의실 없음</span>`;
-          return `<div style="margin-bottom:6px;"><b>${sl}:</b> ${chips}</div>`;
+          return `<div style="margin-bottom:6px;"><b>${sl}${isNow ? " <span style='color:#166534;font-size:11px;'>(현재 추천 공실)</span>" : ""}:</b> ${chips}</div>`;
         })
         .join("");
     }
@@ -1801,6 +1860,7 @@
                   <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
+                  ${errCode ? `<button type="button" class="hvac-mini-btn hvac-unit-fault-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;color:#B91C1C;border-color:#FCA5A5;background:#FEF2F2;" data-id="${esc(u.id)}" data-code="${esc(errCode)}">🔧 수리접수</button>` : ""}
                   <button type="button" class="hvac-mini-btn hvac-unit-edit-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-id="${esc(u.id)}">⚙️ 조정</button>
                   <button type="button" class="hvac-mini-btn ${u.power === "ON" ? "off" : "on"} hvac-unit-act-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;" data-act="${u.power === "ON" ? "OFF" : "ON"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.power === "ON" ? "⏹️ 끄기" : "▶️ 켜기"}</button>
                 </div>
@@ -1868,6 +1928,12 @@
         });
       });
 
+      box.querySelectorAll(".hvac-unit-fault-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          prefillHvacFaultTicket(btn.dataset.id, btn.dataset.code);
+        });
+      });
+
       box.querySelectorAll(".hvac-unit-act-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           const act = btn.dataset.act;
@@ -1905,6 +1971,32 @@
             .join("")
         : `<span style="color:#94A3B8;">최근 원격 제어 이력이 없습니다.</span>`;
     }
+  }
+
+  function prefillHvacFaultTicket(uid, errCode) {
+    const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const u = allUnits.find((x) => String(x.id) === String(uid));
+    if (!u) {
+      showToast("해당 기기 정보를 찾을 수 없습니다.");
+      return;
+    }
+    if (!confirm(`[${u.floor} ${u.group} › ${u.name}] 에러코드 ${errCode}\n고장신고(시설 티켓) 화면으로 자동 입력할까요?`)) return;
+    const flMatch = String(u.floor || "").match(/(\d)\s*층/);
+    const floorTile = flMatch ? `${flMatch[1]}F` : (String(u.floor || "").includes("별관") ? "별관" : state.selectedFloorTile);
+    if (FLOOR_TILES.includes(floorTile)) state.selectedFloorTile = floorTile;
+    state.selectedSpaceTile = "강의실";
+    state.selectedUrgency = "P1 (당일·24시간 내)";
+    switchTab("fault");
+    if (typeof renderFaultTiles === "function") renderFaultTiles();
+    if ($("faultDetailLoc")) $("faultDetailLoc").value = `${u.floor || ""} ${u.group || ""}`.trim();
+    if ($("faultEquipUnit")) $("faultEquipUnit").value = `에어컨-${u.name || u.id}`;
+    if ($("faultDesc")) {
+      $("faultDesc").value = `[에어컨 중앙제어 에러] ${u.floor || ""} ${u.group || ""} › ${u.name || ""} 에러코드 ${errCode} 발생 (현재 ${u.power || "-"} · ${u.mode || "-"} · 실내 ${u.room_temp ?? "-"}°C). 퀵체크 원격관제에서 자동 접수됨.`;
+    }
+    if ($("faultReporter") && !isValidRealName($("faultReporter").value) && isValidRealName(state.userName)) {
+      $("faultReporter").value = state.userName;
+    }
+    showToast("🔧 에어컨 에러 정보가 고장신고에 자동 입력되었습니다. 확인 후 등록해 주세요.", 3500);
   }
 
   function updateHvacModalConflictWarning() {

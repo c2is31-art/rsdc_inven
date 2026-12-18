@@ -74,8 +74,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.6"
-APP_UPDATED_AT = "2026-12-18 20:40 KST"
+APP_VERSION = "v5.0.7"
+APP_UPDATED_AT = "2026-12-19 01:00 KST"
+PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
+_PORTRAITS_CACHE: Dict[str, Any] = {}
 
 app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.6")
 app.add_middleware(
@@ -203,6 +205,7 @@ def _verify_auth_credentials(pin: str = "", token: str = "", header_token: str =
     return False
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     return {
@@ -369,6 +372,32 @@ def get_today_schedule(
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="당일 수업·강의실 조회는 직원·조교 인증이 필요합니다.")
     return get_daily_classroom_schedule(target_date_str=target_date, force_refresh=bool(refresh))
+
+
+@app.get("/api/signage/portraits")
+def get_signage_portraits(request: Request, token: str = Query(default="")):
+    """직원·조교 전용: 사이니지 강사진 얼굴 썸네일(WebP data URI) 번들 + 별칭 인덱스."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="강사진 사진 조회는 직원·조교 인증이 필요합니다.")
+    if not PORTRAITS_JSON_PATH.is_file():
+        return {"count": 0, "portraits": {}, "aliases": {}, "group_names": []}
+    mtime = PORTRAITS_JSON_PATH.stat().st_mtime
+    if _PORTRAITS_CACHE.get("mtime") != mtime:
+        import json as _json
+
+        _PORTRAITS_CACHE["data"] = _json.loads(PORTRAITS_JSON_PATH.read_text(encoding="utf-8"))
+        _PORTRAITS_CACHE["mtime"] = mtime
+    data = _PORTRAITS_CACHE.get("data") or {}
+    return JSONResponse(
+        {
+            "count": data.get("count", 0),
+            "portraits": data.get("portraits", {}),
+            "aliases": data.get("aliases", {}),
+            "group_names": data.get("group_names", []),
+        },
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @app.get("/api/hvac/status")
