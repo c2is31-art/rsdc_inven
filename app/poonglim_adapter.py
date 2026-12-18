@@ -573,7 +573,7 @@ def apply_parking_ticket_poonglim(
     """
     서버 측 권종 잠금을 검증한 뒤 풍림 웹(또는 대기 어댑터)에 주차권을 적용합니다.
     """
-    expected_ticket = "1시간" if role == "visitor_parking" else ("무한" if role == "instructor_parking" else "")
+    expected_ticket = "1시간" if role == "visitor_parking" else ""
     if not expected_ticket or ticket_type != expected_ticket:
         return {
             "ok": False,

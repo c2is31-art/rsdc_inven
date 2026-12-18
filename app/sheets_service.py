@@ -1947,7 +1947,7 @@ def match_signage_instructor_name(raw_name: str) -> Tuple[bool, str, str]:
         if m_par:
             aliases.add(_strip_instructor_honorific(m_par.group(1)))
             aliases.add(_strip_instructor_honorific(m_par.group(2)))
-        for part in re.split(r"[/·,]", k):
+        for part in re.split(r"[/&·,]", k):
             c_part = _strip_instructor_honorific(part)
             if len(c_part) >= 2:
                 aliases.add(c_part)

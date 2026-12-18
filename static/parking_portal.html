@@ -292,50 +292,24 @@
       <span id="wakeStatusPill" class="pill-status">🟡 화면유지 대기</span>
       <button type="button" id="btnFullscreen" class="btn-mini">⛶ 전체화면</button>
       <button type="button" id="btnAdminUnlock" class="btn-mini hidden">🔒 관리자</button>
-      <button type="button" id="btnInstructorLogout" class="btn-mini hidden">로그아웃</button>
     </div>
   </header>
 
   <main class="container">
-    <!-- 1. 로그인 화면 -->
+    <!-- 1. 로그인 화면 (방문객 1시간 무료주차 키오스크 전용) -->
     <section id="viewLogin" class="card">
-      <h2 id="loginHeading" style="margin:0 0 6px;font-size:19px;">🚗 주차등록 전용 로그인</h2>
+      <h2 id="loginHeading" style="margin:0 0 6px;font-size:19px;">🏫 방문객 1시간 무료주차 키오스크</h2>
       <p id="loginDesc" style="margin:0 0 12px;font-size:13px;color:#475569;">
-        사용 목적에 따라 전용 계정으로 접속합니다. 허용된 주차 권종 외 다른 기능은 노출되지 않습니다.
+        방문객 전용 키오스크 계정을 활성화합니다. 1시간 무료주차 등록 외 다른 메뉴는 노출되지 않습니다.
       </p>
 
-      <div id="modeSwitchWrap" class="mode-switch">
-        <button type="button" id="btnModeVisitor" class="mode-btn active">🏫 방문객 키오스크 (1시간)</button>
-        <button type="button" id="btnModeInstructor" class="mode-btn">👨‍🏫 강사 전용 (무한)</button>
-      </div>
-
-      <div id="instructorNameWrap" class="hidden">
-        <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:8px;">
-          <div>
-            <label class="field-label" for="loginInstructorSubject">과목 선택 (사이니지 연동)</label>
-            <select id="loginInstructorSubject" class="text-input">
-              <option value="전체">전체 과목</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label" for="loginInstructorSelect">강사 명단에서 선택</label>
-            <select id="loginInstructorSelect" class="text-input">
-              <option value="">명단 로딩 중...</option>
-            </select>
-          </div>
-        </div>
-        <label class="field-label" for="loginInstructorName">강사 성함 (직접 입력 또는 선택 · 필수)</label>
-        <input id="loginInstructorName" type="text" list="portalInstructorDatalist" class="text-input" placeholder="강사 성함 검색 또는 선택 (예: 강민철)" />
-        <datalist id="portalInstructorDatalist"></datalist>
-      </div>
-
-      <label class="field-label" for="loginPinInput">전용 PIN 번호</label>
-      <input id="loginPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="방문객(1111) 또는 강사 공용 PIN 입력" />
+      <label class="field-label" for="loginPinInput">방문객 키오스크 PIN 번호</label>
+      <input id="loginPinInput" type="password" inputmode="numeric" maxlength="12" class="text-input" placeholder="방문객 키오스크 PIN 입력 (기본 1111)" />
 
       <div id="loginError" class="err-txt"></div>
 
       <div style="margin-top:14px;">
-        <button type="button" id="btnPortalLogin" class="btn-primary">🔐 주차등록 화면 진입</button>
+        <button type="button" id="btnPortalLogin" class="btn-primary">🔐 키오스크 화면 진입</button>
       </div>
     </section>
 
@@ -382,38 +356,6 @@
         <div id="visitorVehicleList"></div>
       </div>
     </section>
-
-    <!-- 3. 강사 전용 화면 (무한 전용 · 타 메뉴 없음) -->
-    <section id="viewInstructor" class="hidden">
-      <div class="card" style="border-left:5px solid #15803D;padding:12px 14px;">
-        <div id="instructorWelcome" style="font-size:15px;font-weight:800;color:#14532D;">👨‍🏫 강사님 무한 주차등록</div>
-        <div style="font-size:12.5px;color:#475569;margin-top:2px;">
-          차량번호 조회 후 <b>무한(종일)</b> 주차권만 등록됩니다. 등록 기록은 본부에서 집계됩니다.
-        </div>
-      </div>
-
-      <div class="card">
-        <label class="field-label" for="instPlateInput">차량번호 뒷자리 4자리 (또는 전체 차량번호)</label>
-        <div style="display:flex;gap:8px;">
-          <input id="instPlateInput" type="text" class="text-input" placeholder="예: 2683 또는 169허2683" />
-          <button type="button" id="btnInstLookup" class="btn-primary blue" style="width:140px;flex-shrink:0;">🔍 조회</button>
-        </div>
-        <div id="instError" class="err-txt"></div>
-      </div>
-
-      <div id="instResultBox" class="card hidden">
-        <div style="font-size:14px;font-weight:800;color:#0F172A;margin-bottom:8px;">📋 조회 결과 · 무한 주차 등록</div>
-        <div id="instVehicleList"></div>
-      </div>
-
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <span style="font-size:14px;font-weight:800;">📜 내 최근 주차 등록 이력</span>
-          <button type="button" id="btnInstRefreshLogs" class="btn-mini" style="background:#F8FAFC;color:#0F172A;">🔄 새로고침</button>
-        </div>
-        <div id="instLogsList" style="font-size:13px;color:#64748B;">이력을 불러오는 중...</div>
-      </div>
-    </section>
   </main>
 
   <!-- 방문객 등록 완료 / 중복 안내 전체화면 오버레이 -->
@@ -440,6 +382,6 @@
     </div>
   </div>
 
-  <script src="/static/parking_portal.js?v=4.7.3"></script>
+  <script src="/static/parking_portal.js?v=5.0.6"></script>
 </body>
 </html>

@@ -52,15 +52,12 @@ from app.sheets_service import (
     get_expected_auth_cfg,
     get_hvac_command_status,
     get_hvac_mobile_snapshot,
-    get_instructor_parking_logs,
     get_kst_now,
     get_my_parking_status,
     get_my_submission_history,
     get_parking_portal_auth_cfg,
-    get_synced_signage_instructors,
     get_daily_classroom_schedule,
     kst_now,
-    match_signage_instructor_name,
     normalize_battery_name,
     normalize_master_df,
     read_ws_df,
@@ -77,10 +74,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.5"
-APP_UPDATED_AT = "2026-12-17 22:50 KST"
+APP_VERSION = "v5.0.6"
+APP_UPDATED_AT = "2026-12-18 20:40 KST"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.5")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.6")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -291,24 +288,6 @@ def verify_auth(req: AuthVerifyRequest):
     pk_cfg = get_parking_portal_auth_cfg()
     in_pin = (req.pin or "").strip()
     in_tok = (req.token or "").strip()
-    if (in_pin and in_pin == pk_cfg["instructor_pin"]) or (in_tok and in_tok == pk_cfg["instructor_token"]):
-        real_name = _require_real_name(req.user_name, "강사 성함")
-        matched, canon_name, subject = match_signage_instructor_name(real_name)
-        if not matched:
-            raise HTTPException(
-                status_code=403,
-                detail="사이니지 등록 강사 명단에 없는 성함입니다. 과목별 강사 명단에서 선택하시거나 6층 교무기획파트에 문의해 주세요.",
-            )
-        return {
-            "ok": True,
-            "role": "instructor_parking",
-            "allowed_ticket": "무한",
-            "auth_token": pk_cfg["instructor_token"],
-            "user_name": canon_name,
-            "subject": subject,
-            "needs_name": False,
-            "ttl_days": 30,
-        }
     if (in_pin and in_pin == pk_cfg["visitor_pin"]) or (in_tok and in_tok == pk_cfg["visitor_token"]):
         return {
             "ok": True,
@@ -723,7 +702,7 @@ async def submit_ticket(
 
 
 # -----------------------------------------------------------------------------
-# 전용 주차등록 포털 (방문객 1시간 키오스크 · 강사 무한 전용 · 타 메뉴 완전 격리)
+# 전용 주차등록 포털 (방문객 1시간 키오스크 전용 · 타 메뉴 완전 격리)
 # -----------------------------------------------------------------------------
 def _resolve_parking_portal_role(request: Request, token_q: str = "") -> Tuple[str, str]:
     raw_tok = (request.headers.get("X-RSDC-Parking-Auth") or token_q or "").strip()
@@ -732,54 +711,16 @@ def _resolve_parking_portal_role(request: Request, token_q: str = "") -> Tuple[s
     cfg = get_parking_portal_auth_cfg()
     if raw_tok == cfg["visitor_token"]:
         return "visitor_parking", "1시간"
-    if raw_tok == cfg["instructor_token"]:
-        return "instructor_parking", "무한"
     raise HTTPException(status_code=401, detail="유효하지 않거나 만료된 주차등록 인증 토큰입니다.")
-
-
-def _alert_dooray_instructor_parking_error(
-    instructor_name: str,
-    plate: str,
-    plate_last4: str,
-    stage: str,
-    reason: str,
-) -> bool:
-    """강사 주차 조회/등록 중 오류 발생 시 두레이 웹훅으로 강사 성함 및 차량번호 알럿을 즉시 발송합니다."""
-    inst_nm = (instructor_name or "").strip() or "강사(이름미확인)"
-    plate_disp = (plate or "").strip() or (plate_last4 or "미확인")
-    last4_disp = (plate_last4 or "").strip() or "-"
-    try:
-        ok_d, _ = send_dooray_message(
-            title=f"🚨 [강사 주차등록 오류] {inst_nm} 강사님 · 차량 {plate_disp}",
-            body=(
-                f"- **강사 성함:** `{inst_nm}`\n"
-                f"- **차량번호:** `{plate_disp}` (뒷4자리 `{last4_disp}`)\n"
-                f"- **오류 단계:** `{stage}`\n"
-                f"- **오류 사유:** {reason or '풍림 주차웹 처리 오류'}\n"
-                f"- **발생 시각:** `{get_kst_now()} KST`\n"
-                "- 풍림 주차등록 사이트에서 해당 강사님 차량의 무한(종일) 주차 여부를 수동 확인해 주세요."
-            ),
-            color="#DC2626",
-        )
-        return bool(ok_d)
-    except Exception:
-        return False
 
 
 @app.get("/parking")
 @app.get("/parking/visitor")
-@app.get("/parking/instructor")
 def serve_parking_portal():
     portal_html = STATIC_DIR / "parking_portal.html"
     if not portal_html.is_file():
         return JSONResponse({"error": "static/parking_portal.html not found"}, status_code=404)
     return FileResponse(str(portal_html), media_type="text/html")
-
-
-@app.get("/api/parking-portal/instructors")
-def parking_portal_instructors(refresh: bool = Query(default=False)):
-    """사이니지 설정(`사이니지_설정`)과 동기화된 과목별 강사 명단을 반환합니다."""
-    return get_synced_signage_instructors(force_refresh=bool(refresh))
 
 
 @app.post("/api/parking-portal/auth")
@@ -799,26 +740,10 @@ def parking_portal_auth(req: ParkingPortalAuthRequest):
             "user_name": "방문객 키오스크",
         }
 
-    if mode == "instructor":
-        if pin != cfg["instructor_pin"]:
-            raise HTTPException(status_code=401, detail="강사 주차 공용 PIN 번호가 일치하지 않습니다.")
-        real_name = _require_real_name(req.user_name, "강사 성함")
-        matched, canon_name, subject = match_signage_instructor_name(real_name)
-        if not matched:
-            raise HTTPException(
-                status_code=403,
-                detail="사이니지 등록 강사 명단에 없는 성함입니다. 과목별 강사 명단에서 선택하시거나 6층 교무기획파트에 문의해 주세요.",
-            )
-        return {
-            "ok": True,
-            "role": "instructor_parking",
-            "allowed_ticket": "무한",
-            "auth_token": cfg["instructor_token"],
-            "user_name": canon_name,
-            "subject": subject,
-        }
-
-    raise HTTPException(status_code=400, detail="지원하지 않는 주차등록 모드입니다. (visitor 또는 instructor)")
+    raise HTTPException(
+        status_code=400,
+        detail="방문객 1시간 무료주차 키오스크(visitor)만 지원합니다. 강사 수동 주차등록 기능은 폐지되었습니다.",
+    )
 
 
 @app.post("/api/parking-portal/unlock")
@@ -845,19 +770,6 @@ def parking_portal_lookup(req: ParkingPortalLookupRequest, request: Request, bac
             "vehicles": [],
             "message": f"차량 조회 중 예외 발생: {exc}",
         }
-
-    if role == "instructor_parking" and (
-        not lookup_res.get("ok")
-        or (lookup_res.get("mode") == "http_direct" and not (lookup_res.get("vehicles") or []))
-    ):
-        background_tasks.add_task(
-            _alert_dooray_instructor_parking_error,
-            instructor_name=req.user_name or "강사",
-            plate=req.plate_last4,
-            plate_last4=last4,
-            stage="차량조회",
-            reason=str(lookup_res.get("message") or "입차 차량 조회 실패"),
-        )
 
     dup_info = None
     already_today = False
@@ -897,19 +809,18 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request,
     if len(last4) != 4:
         raise HTTPException(status_code=400, detail="차량번호 숫자 4자리를 정확히 입력해 주세요.")
 
-    if role == "visitor_parking":
-        is_dup, dup_row = check_visitor_parking_duplicate_today(raw_plate or last4, account_type="방문객")
-        if is_dup:
-            prev_time = (dup_row or {}).get("등록일시", "")
-            raise HTTPException(
-                status_code=409,
-                detail=f"금일 이미 1시간 무료주차가 등록된 차량입니다. ({prev_time}) 추가 주차는 6층 데스크에 문의해주세요.",
-            )
-        account_label = "방문객"
-        actor_name = (req.user_name or "").strip() or "방문객(키오스크)"
-    else:
-        actor_name = _require_real_name(req.user_name, "강사 성함")
-        account_label = "강사"
+    if role != "visitor_parking":
+        raise HTTPException(status_code=403, detail="방문객 1시간 무료주차 키오스크 전용 기능입니다.")
+
+    is_dup, dup_row = check_visitor_parking_duplicate_today(raw_plate or last4, account_type="방문객")
+    if is_dup:
+        prev_time = (dup_row or {}).get("등록일시", "")
+        raise HTTPException(
+            status_code=409,
+            detail=f"금일 이미 1시간 무료주차가 등록된 차량입니다. ({prev_time}) 추가 주차는 6층 데스크에 문의해주세요.",
+        )
+    account_label = "방문객"
+    actor_name = (req.user_name or "").strip() or "방문객(키오스크)"
 
     try:
         apply_res = apply_parking_ticket_poonglim(
@@ -940,22 +851,6 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request,
             sync_gsheet=False,
         )
         background_tasks.add_task(sync_visitor_parking_row_to_gsheet, fail_row)
-        if role == "instructor_parking":
-            background_tasks.add_task(
-                _alert_dooray_instructor_parking_error,
-                instructor_name=actor_name,
-                plate=raw_plate or last4,
-                plate_last4=last4,
-                stage="무한주차 등록",
-                reason=err_reason,
-            )
-            return JSONResponse(
-                status_code=502,
-                content={
-                    "detail": f"강사 주차등록 처리 중 오류가 발생했습니다. 담당자에게 두레이 알림이 발송되었습니다. ({err_reason})"
-                },
-                background=background_tasks,
-            )
         return JSONResponse(
             status_code=502,
             content={"detail": "주차 처리 중 오류가 발생했습니다. 6층 데스크에 문의해주세요."},
@@ -987,16 +882,3 @@ def parking_portal_register(req: ParkingPortalRegisterRequest, request: Request,
         "registered_at": saved_row.get("등록일시"),
         "message": f"[{allowed_ticket}] 주차 등록이 완료되었습니다. ({saved_row.get('차량번호')} · {msg_log})",
     }
-
-
-@app.get("/api/parking-portal/my-logs")
-def parking_portal_my_logs(
-    request: Request,
-    name: str = Query(default=""),
-    limit: int = Query(default=10, ge=1, le=30),
-):
-    role, _ = _resolve_parking_portal_role(request)
-    if role != "instructor_parking":
-        raise HTTPException(status_code=403, detail="강사 전용 계정에서만 본인 등록 이력을 조회할 수 있습니다.")
-    real_nm = _require_real_name(name, "강사 성함")
-    return {"ok": True, "logs": get_instructor_parking_logs(real_nm, limit=limit)}

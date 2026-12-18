@@ -115,7 +115,7 @@
 
   function redirectToIsolatedParkingPortal(role, token, userName, allowedTicket, subject = "") {
     try {
-      const ticket = allowedTicket || (role === "instructor_parking" ? "무한" : "1시간");
+      const ticket = allowedTicket || "1시간";
       localStorage.setItem(
         PARKING_AUTH_STORAGE_KEY,
         JSON.stringify({ role, token, userName, subject, allowedTicket: ticket })
@@ -134,7 +134,7 @@
     if (navEl) navEl.classList.add("hidden");
     if (auditBar) auditBar.classList.add("hidden");
     if (authModal) authModal.classList.add("hidden");
-    window.location.replace(role === "instructor_parking" ? "/parking/instructor" : "/parking/visitor");
+    window.location.replace("/parking/visitor");
   }
 
   function composeTotal(item, val) {
@@ -455,7 +455,7 @@
       if (schedNav) schedNav.classList.remove("hidden");
       if (hvacNav) hvacNav.classList.remove("hidden");
     } else {
-      pill.textContent = "직원·강사 인증";
+      pill.textContent = "직원·조교 인증";
       pill.classList.remove("ok");
       if (histBtn) histBtn.classList.add("hidden");
       if (parkBtn) parkBtn.classList.add("hidden");
@@ -2085,22 +2085,6 @@
   // ---------------------------------------------------------------------------
   // Auth Modal & URL Query Handling
   // ---------------------------------------------------------------------------
-  let _signageDatalistLoaded = false;
-  async function loadSignageInstructorDatalist() {
-    if (_signageDatalistLoaded) return;
-    const dl = $("signageInstructorDatalist");
-    if (!dl) return;
-    try {
-      const data = await apiFetch("/api/parking-portal/instructors");
-      if (data && Array.isArray(data.instructors)) {
-        dl.innerHTML = data.instructors.map((it) => `<option value="${esc(it.name)}">${esc(it.subject)}</option>`).join("");
-        _signageDatalistLoaded = true;
-      }
-    } catch {
-      // ignore if offline
-    }
-  }
-
   function openAuthModal(nameOnly = false) {
     state.authModalNameOnly = Boolean(nameOnly && state.authenticated);
     $("authErrorMsg").textContent = "";
@@ -2111,13 +2095,12 @@
       $("authModalDesc").innerHTML = "전용 토큰 인증이 확인되었습니다. 마감실사 · 구매요청 · 고장신고에 기록될 <b>본인 실명</b>을 입력해 주세요. (30일 유지)";
       $("authPinWrap").classList.add("hidden");
     } else {
-      $("authModalTitle").textContent = "🔐 직원 · 조교 · 강사 로그인";
-      $("authModalDesc").innerHTML = "마감실사 · 구매요청 · 재고조회는 직원 인증이 필요합니다 (30일 유지).<br/>강사 전용 PIN 입력 시 <b>차량조회 · 무한 주차등록 화면</b>으로만 바로 진입합니다.";
+      $("authModalTitle").textContent = "🔐 직원 · 조교 로그인";
+      $("authModalDesc").innerHTML = "마감실사 · 구매요청 · 재고조회는 직원·조교 인증이 필요합니다 (30일 유지).";
       $("authPinWrap").classList.remove("hidden");
     }
     $("authModal").classList.remove("hidden");
     renderQuickNameChips("authQuickNames", "authNameInput");
-    loadSignageInstructorDatalist();
     $("authNameInput").focus();
   }
 
@@ -2151,7 +2134,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pin, user_name: uName }),
       });
-      if (res.role === "instructor_parking" || res.role === "visitor_parking") {
+      if (res.role === "visitor_parking") {
         recordRecentName(res.user_name || uName);
         redirectToIsolatedParkingPortal(res.role, res.auth_token, res.user_name || uName, res.allowed_ticket, res.subject || "");
         return;
@@ -2508,12 +2491,12 @@
   // ---------------------------------------------------------------------------
   async function init() {
     const earlyStored = loadStoredAuth();
-    if (earlyStored && earlyStored.token && (earlyStored.role === "instructor_parking" || earlyStored.role === "visitor_parking")) {
+    if (earlyStored && earlyStored.token && earlyStored.role === "visitor_parking") {
       redirectToIsolatedParkingPortal(
         earlyStored.role,
         earlyStored.token,
         earlyStored.userName || "",
-        earlyStored.role === "instructor_parking" ? "무한" : "1시간"
+        "1시간"
       );
       return;
     }
@@ -2628,7 +2611,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: urlToken, user_name: state.userName || "" }),
         });
-        if (ver.role === "instructor_parking" || ver.role === "visitor_parking") {
+        if (ver.role === "visitor_parking") {
           redirectToIsolatedParkingPortal(ver.role, ver.auth_token, ver.user_name || state.userName || "", ver.allowed_ticket, ver.subject || "");
           return;
         }

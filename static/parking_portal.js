@@ -1,4 +1,4 @@
-/* 러셀대치 방문객(1시간 키오스크) · 강사(무한) 주차등록 전용 포털 JS */
+/* 러셀대치 방문객 1시간 무료주차 키오스크 전용 포털 JS */
 (() => {
   "use strict";
 
@@ -8,17 +8,12 @@
     role: "",
     token: "",
     userName: "",
-    subject: "",
     allowedTicket: "",
-    loginMode: "visitor",
-    forcedPathMode: "",
     visitorDigits: "",
     visitorBusy: false,
-    instBusy: false,
     wakeLock: null,
     resetTimer: null,
     keepAliveTimer: null,
-    signageRoster: { subjects: [], by_subject: {}, instructors: [] },
   };
 
   function $(id) {
@@ -161,81 +156,45 @@
   function renderScreen() {
     $("viewLogin").classList.add("hidden");
     $("viewVisitor").classList.add("hidden");
-    $("viewInstructor").classList.add("hidden");
     $("btnAdminUnlock").classList.add("hidden");
-    $("btnInstructorLogout").classList.add("hidden");
 
     const titleEl = $("portalTitle");
-    if (!state.token || !state.role) {
-      document.title = "러셀대치 주차등록";
-      if (titleEl) titleEl.textContent = "러셀대치 주차등록";
+    if (!state.token || state.role !== "visitor_parking") {
+      document.title = "방문객 1시간 무료주차 키오스크";
+      if (titleEl) titleEl.textContent = "방문객 1시간 무료주차 키오스크";
       $("viewLogin").classList.remove("hidden");
       return;
     }
 
-    if (state.role === "visitor_parking") {
-      document.title = "방문객 1시간 무료주차 키오스크";
-      if (titleEl) titleEl.textContent = "방문객 1시간 무료주차 키오스크";
-      $("viewVisitor").classList.remove("hidden");
-      $("btnAdminUnlock").classList.remove("hidden");
-      requestWakeLock();
-      updatePlateDisplay();
-      return;
-    }
-
-    if (state.role === "instructor_parking") {
-      document.title = "강사 전용 무한 주차등록";
-      if (titleEl) titleEl.textContent = "강사 전용 무한 주차등록";
-      const subjTag = state.subject ? ` (${state.subject})` : "";
-      $("instructorWelcome").textContent = `👨‍🏫 ${state.userName || "강사"}님${subjTag} · 무한 주차등록`;
-      $("viewInstructor").classList.remove("hidden");
-      $("btnInstructorLogout").classList.remove("hidden");
-      loadInstructorLogs();
-      return;
-    }
-  }
-
-  function setLoginMode(mode) {
-    state.loginMode = mode === "instructor" ? "instructor" : "visitor";
-    $("btnModeVisitor").classList.toggle("active", state.loginMode === "visitor");
-    $("btnModeInstructor").classList.toggle("active", state.loginMode === "instructor");
-    $("instructorNameWrap").classList.toggle("hidden", state.loginMode !== "instructor");
-    $("loginError").textContent = "";
-    if (state.loginMode === "visitor") {
-      $("loginPinInput").placeholder = "방문객 키오스크 PIN 입력 (기본 1111)";
-    } else {
-      $("loginPinInput").placeholder = "강사 공용 주차 PIN 입력 (기본 7777)";
-    }
+    document.title = "방문객 1시간 무료주차 키오스크";
+    if (titleEl) titleEl.textContent = "방문객 1시간 무료주차 키오스크";
+    $("viewVisitor").classList.remove("hidden");
+    $("btnAdminUnlock").classList.remove("hidden");
+    requestWakeLock();
+    updatePlateDisplay();
   }
 
   async function handleLogin() {
     $("loginError").textContent = "";
     const pin = ($("loginPinInput").value || "").trim();
-    const userName = ($("loginInstructorName").value || "").trim();
     if (!pin) {
       $("loginError").textContent = "PIN 번호를 입력해 주세요.";
-      return;
-    }
-    if (state.loginMode === "instructor" && userName.length < 2) {
-      $("loginError").textContent = "강사 성함(2자 이상)을 입력해 주세요.";
       return;
     }
 
     try {
       const res = await apiJson("/api/parking-portal/auth", {
         method: "POST",
-        body: JSON.stringify({ mode: state.loginMode, pin, user_name: userName }),
+        body: JSON.stringify({ mode: "visitor", pin, user_name: "방문객 키오스크" }),
       });
       state.role = res.role;
       state.token = res.auth_token;
       state.userName = res.user_name;
-      state.subject = res.subject || "";
       state.allowedTicket = res.allowed_ticket;
       saveAuth({
         role: res.role,
         token: res.auth_token,
         userName: res.user_name,
-        subject: res.subject || "",
         allowedTicket: res.allowed_ticket,
       });
       $("loginPinInput").value = "";
@@ -415,115 +374,6 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 강사 전용 화면 로직 (무한 전용)
-  // ---------------------------------------------------------------------------
-  async function handleInstructorLookup() {
-    if (state.instBusy) return;
-    $("instError").textContent = "";
-    const raw = ($("instPlateInput").value || "").trim();
-    const digits = raw.replace(/\D/g, "");
-    if (digits.length < 4) {
-      $("instError").textContent = "차량번호 숫자 4자리 이상을 입력해 주세요.";
-      return;
-    }
-    const instBtn = $("btnInstLookup");
-    state.instBusy = true;
-    if (instBtn) {
-      instBtn.disabled = true;
-      instBtn.textContent = "⏳ 조회 중...";
-    }
-    try {
-      const res = await apiJson("/api/parking-portal/lookup", {
-        method: "POST",
-        body: JSON.stringify({ plate_last4: raw, user_name: state.userName }),
-      });
-      const vehicles = res.vehicles || [];
-      if (!vehicles.length) {
-        $("instResultBox").classList.add("hidden");
-        $("instError").textContent = res.message || "일치하는 차량을 찾지 못했습니다.";
-        return;
-      }
-      $("instResultBox").classList.remove("hidden");
-      $("instVehicleList").innerHTML = vehicles
-        .map(
-          (v, idx) => `
-          <div class="vehicle-item">
-            <div style="font-size:17px;font-weight:900;color:#0F172A;">🚗 ${esc(v.plate || v.plate_last4)}</div>
-            <div style="font-size:12px;color:#475569;margin:4px 0 10px;">${esc(v.entry_time || "")}</div>
-            <button type="button" class="btn-primary green btn-apply-unlim" data-idx="${idx}">♾️ 강사 무한 주차 등록</button>
-          </div>`
-        )
-        .join("");
-
-      $("instVehicleList").querySelectorAll(".btn-apply-unlim").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const picked = vehicles[Number(btn.dataset.idx)] || vehicles[0];
-          btn.disabled = true;
-          btn.textContent = "등록 처리 중...";
-          try {
-            const regRes = await apiJson("/api/parking-portal/register", {
-              method: "POST",
-              body: JSON.stringify({
-                plate: picked.plate || raw,
-                plate_last4: picked.plate_last4 || digits.slice(-4),
-                ticket_type: "무한",
-                car_key: picked.car_key || "",
-                user_name: state.userName,
-              }),
-            });
-            $("instError").textContent = "";
-            btn.textContent = `✅ 무한 등록 완료 (${regRes.plate})`;
-            loadInstructorLogs();
-          } catch (err) {
-            $("instError").textContent = err.message || "등록에 실패했습니다.";
-            btn.disabled = false;
-            btn.textContent = "♾️ 강사 무한 주차 등록";
-          }
-        });
-      });
-    } catch (err) {
-      if (err.status === 401) {
-        clearAuth();
-        renderScreen();
-        return;
-      }
-      $("instError").textContent = err.message || "차량 조회 중 오류가 발생했습니다.";
-    } finally {
-      state.instBusy = false;
-      if (instBtn) {
-        instBtn.disabled = false;
-        instBtn.textContent = "🔍 조회";
-      }
-    }
-  }
-
-  async function loadInstructorLogs() {
-    const box = $("instLogsList");
-    if (!box || !state.userName) return;
-    try {
-      const res = await apiJson(`/api/parking-portal/my-logs?name=${encodeURIComponent(state.userName)}&limit=10`, {
-        method: "GET",
-      });
-      const logs = res.logs || [];
-      if (!logs.length) {
-        box.textContent = "아직 등록된 주차 이력이 없습니다.";
-        return;
-      }
-      box.innerHTML = logs
-        .map(
-          (r) => `
-          <div class="log-row">
-            <div><b>${esc(r["차량번호"])}</b> · <span style="color:#15803D;font-weight:800;">${esc(r["적용권종"])}</span></div>
-            <div style="color:#64748B;">${esc(r["등록일시"])}</div>
-          </div>`
-        )
-        .join("");
-    } catch {
-      box.textContent = "이력을 불러오지 못했습니다.";
-    }
-  }
-
-  // ---------------------------------------------------------------------------
   // 관리자 잠금 해제 모달
   // ---------------------------------------------------------------------------
   async function handleAdminUnlock() {
@@ -547,47 +397,6 @@
     }
   }
 
-  function renderInstructorSelectOptions(selectedSubject = "전체") {
-    const sel = $("loginInstructorSelect");
-    const dl = $("portalInstructorDatalist");
-    if (!sel) return;
-    const roster = state.signageRoster || { by_subject: {}, instructors: [] };
-    let list = [];
-    if (selectedSubject && selectedSubject !== "전체" && roster.by_subject && roster.by_subject[selectedSubject]) {
-      list = roster.by_subject[selectedSubject].map((nm) => ({ name: nm, subject: selectedSubject }));
-    } else {
-      list = roster.instructors || [];
-    }
-    const opts = ['<option value="">-- 강사 선택 (또는 아래 직접 입력) --</option>'].concat(
-      list.map((it) => `<option value="${esc(it.name)}">${esc(it.name)} (${esc(it.subject)})</option>`)
-    );
-    sel.innerHTML = opts.join("");
-    if (dl) {
-      dl.innerHTML = (roster.instructors || []).map((it) => `<option value="${esc(it.name)}">${esc(it.subject)}</option>`).join("");
-    }
-  }
-
-  async function loadSignageInstructorRoster() {
-    try {
-      const data = await apiJson("/api/parking-portal/instructors", { method: "GET" });
-      if (data && data.ok) {
-        state.signageRoster = data;
-        const subjSel = $("loginInstructorSubject");
-        if (subjSel) {
-          const opts = ['<option value="전체">전체 과목 (' + (data.count || 0) + '명)</option>'].concat(
-            (data.subjects || []).map(
-              (s) => `<option value="${esc(s)}">${esc(s)} (${(data.by_subject && data.by_subject[s] ? data.by_subject[s].length : 0)}명)</option>`
-            )
-          );
-          subjSel.innerHTML = opts.join("");
-        }
-        renderInstructorSelectOptions("전체");
-      }
-    } catch {
-      // keep manual input usable even if offline
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // 5분 주기 Keep-Alive 핑 (Render 슬립/콜드부트 방지)
   // ---------------------------------------------------------------------------
@@ -608,53 +417,16 @@
   // 초기화
   // ---------------------------------------------------------------------------
   function init() {
-    const path = window.location.pathname.toLowerCase();
-    if (path.includes("/parking/visitor")) {
-      state.forcedPathMode = "visitor";
-      setLoginMode("visitor");
-      $("modeSwitchWrap").classList.add("hidden");
-      $("loginHeading").textContent = "🏫 방문객 1시간 무료주차 키오스크";
-    } else if (path.includes("/parking/instructor")) {
-      state.forcedPathMode = "instructor";
-      setLoginMode("instructor");
-      $("modeSwitchWrap").classList.add("hidden");
-      $("loginHeading").textContent = "👨‍🏫 강사 전용 무한 주차등록";
-    } else {
-      setLoginMode("visitor");
-    }
-
     const stored = loadAuth();
-    if (stored) {
-      if (
-        (state.forcedPathMode === "visitor" && stored.role !== "visitor_parking") ||
-        (state.forcedPathMode === "instructor" && stored.role !== "instructor_parking")
-      ) {
-        clearAuth();
-      } else {
-        state.role = stored.role;
-        state.token = stored.token;
-        state.userName = stored.userName;
-        state.subject = stored.subject || "";
-        state.allowedTicket = stored.allowedTicket;
-      }
+    if (stored && stored.role === "visitor_parking") {
+      state.role = stored.role;
+      state.token = stored.token;
+      state.userName = stored.userName;
+      state.allowedTicket = stored.allowedTicket;
+    } else if (stored) {
+      clearAuth();
     }
 
-    if ($("loginInstructorSubject")) {
-      $("loginInstructorSubject").addEventListener("change", (e) => {
-        renderInstructorSelectOptions(e.target.value);
-      });
-    }
-    if ($("loginInstructorSelect")) {
-      $("loginInstructorSelect").addEventListener("change", (e) => {
-        if (e.target.value) {
-          $("loginInstructorName").value = e.target.value;
-        }
-      });
-    }
-    loadSignageInstructorRoster();
-
-    $("btnModeVisitor").addEventListener("click", () => setLoginMode("visitor"));
-    $("btnModeInstructor").addEventListener("click", () => setLoginMode("instructor"));
     $("btnPortalLogin").addEventListener("click", handleLogin);
     $("loginPinInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") handleLogin();
@@ -666,12 +438,6 @@
     $("btnVisitorLookup").addEventListener("click", handleVisitorLookup);
     $("btnOverlayReset").addEventListener("click", resetVisitorKiosk);
 
-    $("btnInstLookup").addEventListener("click", handleInstructorLookup);
-    $("instPlateInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") handleInstructorLookup();
-    });
-    $("btnInstRefreshLogs").addEventListener("click", loadInstructorLogs);
-
     $("btnFullscreen").addEventListener("click", toggleFullscreen);
     document.addEventListener("fullscreenchange", syncFullscreenButton);
     document.addEventListener("webkitfullscreenchange", syncFullscreenButton);
@@ -682,10 +448,6 @@
     });
     $("btnCancelUnlock").addEventListener("click", () => $("adminUnlockModal").classList.add("hidden"));
     $("btnConfirmUnlock").addEventListener("click", handleAdminUnlock);
-    $("btnInstructorLogout").addEventListener("click", () => {
-      clearAuth();
-      renderScreen();
-    });
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
