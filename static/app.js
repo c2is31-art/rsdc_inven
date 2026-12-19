@@ -57,6 +57,7 @@
     hvacFloorFilter: "전체",
     hvacOduFilter: "전체",
     hvacPollTimer: null,
+    hvacActiveJobs: [],
     hvacModalUnit: null,
     portraits: null,
     portraitsLoading: false,
@@ -1656,6 +1657,35 @@
     }
   }
 
+  function renderHvacJobsBanner() {
+    const banner = $("hvacCmdBanner");
+    if (!banner) return;
+    const jobs = state.hvacActiveJobs || [];
+    if (!jobs.length) {
+      banner.classList.add("hidden");
+      return;
+    }
+    banner.classList.remove("hidden");
+    const pendingJobs = jobs.filter((j) => j.status === "PENDING");
+    const lines = jobs.slice(-4).reverse().map((j) => {
+      if (j.status === "DONE") {
+        return `✅ <b>[${esc(j.label)}]</b> 완료 (${esc(j.executedAt || "")}) · ${esc(j.result || "")}`;
+      }
+      if (j.status === "ERROR") {
+        return `❌ <b>[${esc(j.label)}]</b> 확인필요 · ${esc(j.result || "")}`;
+      }
+      if (j.status === "TIMEOUT") {
+        return `⏱️ <b>[${esc(j.label)}]</b> 지연 대기중 (${esc(j.commandId)}) — 우측 🔄 버튼으로 확인`;
+      }
+      const elapsedSec = Math.max(0, Math.round((Date.now() - j.startedAt) / 1000));
+      return `📡 <b>[${esc(j.label)}]</b> 학원 PC 실행/검증중... (${elapsedSec}초)`;
+    });
+    const head = pendingJobs.length > 0
+      ? `<div style="margin-bottom:4px;font-size:11.5px;color:#1E3A8A;">⏳ 진행중 ${pendingJobs.length}건 · 최근 요청 ${jobs.length}건</div>`
+      : "";
+    banner.innerHTML = `${head}${lines.map((l) => `<div style="margin-top:2px;line-height:1.4;">${l}</div>`).join("")}`;
+  }
+
   async function submitHvacControl(unitIds, summaryLabel, payload) {
     if (!state.authenticated) {
       openAuthModal();
@@ -1669,6 +1699,12 @@
     }
     if (!unitIds || !unitIds.length) {
       showToast("⚠️ 제어할 에어컨 기기가 없습니다.");
+      return;
+    }
+    const targetKey = `${[...unitIds].sort().join(",")}::${JSON.stringify(payload || {})}`;
+    if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING" && j.targetKey === targetKey)) {
+      showToast(`ℹ️ [${summaryLabel}] 제어 명령이 이미 실행 대기중입니다.`);
+      renderHvacJobsBanner();
       return;
     }
     const banner = $("hvacCmdBanner");
@@ -1690,11 +1726,23 @@
           fanspeed: payload.fanspeed || null,
         }),
       });
-      if (banner) {
-        banner.textContent = `📡 [${summaryLabel}] 명령 접수 (${res.command_id}) — 학원 PC(Ops Hub) 실행 대기중...`;
+      if (!(state.hvacActiveJobs || []).some((j) => j.commandId === res.command_id)) {
+        state.hvacActiveJobs.push({
+          commandId: res.command_id,
+          label: summaryLabel,
+          targetKey,
+          startedAt: Date.now(),
+          status: "PENDING",
+          executedAt: "",
+          result: "",
+        });
+        if (state.hvacActiveJobs.length > 8) {
+          state.hvacActiveJobs = state.hvacActiveJobs.slice(-8);
+        }
       }
+      renderHvacJobsBanner();
       showToast(`❄️ [${summaryLabel}] 제어 명령 접수됨`);
-      pollHvacCommand(res.command_id, summaryLabel, 0);
+      scheduleHvacJobsPoll();
     } catch (err) {
       if (banner) {
         banner.classList.remove("hidden");
@@ -1704,36 +1752,41 @@
     }
   }
 
-  function pollHvacCommand(cmdId, summaryLabel, attempt) {
-    if (state.hvacPollTimer) {
-      clearTimeout(state.hvacPollTimer);
-      state.hvacPollTimer = null;
-    }
-    if (attempt >= 22) {
-      const banner = $("hvacCmdBanner");
-      if (banner) banner.textContent = `⏱️ [${summaryLabel}] 대기중 (${cmdId}) — Ops Hub 실행 후 🔄 버튼을 눌러 확인하세요.`;
-      return;
-    }
-    const banner = $("hvacCmdBanner");
-    if (banner && attempt > 0) {
-      banner.textContent = `📡 [${summaryLabel}] 학원 PC 실행 및 결과 확인중... (${Math.round(attempt * 2.5)}초)`;
-    }
+  function scheduleHvacJobsPoll() {
+    if (state.hvacPollTimer) return;
+    const pendingJobs = (state.hvacActiveJobs || []).filter((j) => j.status === "PENDING");
+    if (!pendingJobs.length) return;
+    renderHvacJobsBanner();
     state.hvacPollTimer = setTimeout(async () => {
-      try {
-        const st = await apiFetch(`/api/hvac/command/${encodeURIComponent(cmdId)}`);
-        const banner = $("hvacCmdBanner");
-        if (st.status === "DONE") {
-          if (banner) banner.textContent = `✅ [${summaryLabel}] 실행 완료 (${st.executed_at || ""}) · ${st.result || ""}`;
-          loadHvacStatus(true);
-          return;
-        }
-        if (st.status === "ERROR") {
-          if (banner) banner.textContent = `❌ [${summaryLabel}] 실행 실패 · ${st.result || ""}`;
-          return;
-        }
-        pollHvacCommand(cmdId, summaryLabel, attempt + 1);
-      } catch {
-        pollHvacCommand(cmdId, summaryLabel, attempt + 1);
+      state.hvacPollTimer = null;
+      const curPending = (state.hvacActiveJobs || []).filter((j) => j.status === "PENDING");
+      if (!curPending.length) return;
+      let anyFinished = false;
+      await Promise.all(
+        curPending.map(async (job) => {
+          if (Date.now() - job.startedAt > 120000) {
+            job.status = "TIMEOUT";
+            return;
+          }
+          try {
+            const st = await apiFetch(`/api/hvac/command/${encodeURIComponent(job.commandId)}`);
+            if (st.status === "DONE" || st.status === "ERROR") {
+              job.status = st.status;
+              job.executedAt = st.executed_at || "";
+              job.result = st.result || "";
+              anyFinished = true;
+            }
+          } catch {
+            // transient poll error ignored until budget expires
+          }
+        })
+      );
+      renderHvacJobsBanner();
+      if (anyFinished) {
+        loadHvacStatus(true);
+      }
+      if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING")) {
+        scheduleHvacJobsPoll();
       }
     }, 2500);
   }
@@ -1783,17 +1836,28 @@
         <div class="hvac-kpi-cell"><div class="hvac-kpi-val">${esc(data.stopped ?? 0)}대</div><div class="hvac-kpi-lbl">정지(OFF)</div></div>`;
     }
 
+    const onGroupCount = (data.groups || []).filter((g) => Number(g.on_count || 0) > 0).length;
     const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "5층", "6층", "7층"];
-    const floors = totalErrUnits > 0 ? ["전체", `🚨 오류(${totalErrUnits})`, ...baseFloors] : ["전체", ...baseFloors];
+    const floors = ["전체", `🔥 가동중(${onGroupCount})`, ...(totalErrUnits > 0 ? [`🚨 오류(${totalErrUnits})`] : []), ...baseFloors];
     if (state.hvacFloorFilter.startsWith("🚨 오류") && totalErrUnits === 0) state.hvacFloorFilter = "전체";
     if (flChips) {
-      flChips.style.gridTemplateColumns = `repeat(${Math.min(floors.length, 5)}, 1fr)`;
+      flChips.style.gridTemplateColumns = `repeat(${Math.min(floors.length, 4)}, 1fr)`;
       flChips.innerHTML = floors
         .map((fl) => {
           const isErrChip = fl.startsWith("🚨 오류");
-          const isActive = isErrChip ? state.hvacFloorFilter === "오류" : state.hvacFloorFilter === fl;
-          const chipVal = isErrChip ? "오류" : fl;
-          const extraStyle = isErrChip && !isActive ? ' style="color:#B91C1C;border-color:#FCA5A5;background:#FEF2F2;"' : "";
+          const isOnChip = fl.startsWith("🔥 가동중");
+          const isActive = isErrChip
+            ? state.hvacFloorFilter === "오류"
+            : isOnChip
+              ? state.hvacFloorFilter === "가동중"
+              : state.hvacFloorFilter === fl;
+          const chipVal = isErrChip ? "오류" : (isOnChip ? "가동중" : fl);
+          let extraStyle = "";
+          if (isErrChip && !isActive) {
+            extraStyle = ' style="color:#B91C1C;border-color:#FCA5A5;background:#FEF2F2;"';
+          } else if (isOnChip && !isActive && onGroupCount > 0) {
+            extraStyle = ' style="color:#166534;border-color:#86EFAC;background:#F0FDF4;"';
+          }
           return `<button type="button" class="floor-chip ${isActive ? "active" : ""}" data-hf="${esc(chipVal)}"${extraStyle}>${esc(fl)}</button>`;
         })
         .join("");
@@ -1823,6 +1887,8 @@
     const groups = (data.groups || []).filter((g) => {
       if (state.hvacFloorFilter === "오류") {
         if (!(g.err_count > 0)) return false;
+      } else if (state.hvacFloorFilter === "가동중") {
+        if (!(g.on_count > 0)) return false;
       } else if (state.hvacFloorFilter !== "전체" && g.floor !== state.hvacFloorFilter) {
         return false;
       }
@@ -1889,22 +1955,33 @@
               </div>`;
             })
             .join("");
-          const idsJson = esc(JSON.stringify(g.unit_ids || []));
+          const targetAllIds = uList.map((u) => u.id).filter(Boolean);
+          const indoorUnits = uList.filter((u) => u.unit_type !== "전열교환기");
+          const ventUnits = uList.filter((u) => u.unit_type === "전열교환기");
+          const indoorIds = indoorUnits.map((u) => u.id).filter(Boolean);
+          const indoorOnCnt = indoorUnits.filter((u) => u.power === "ON").length;
+          const ventOnCnt = ventUnits.filter((u) => u.power === "ON").length;
+          const idsJson = esc(JSON.stringify(targetAllIds));
+          const indoorIdsJson = esc(JSON.stringify(indoorIds));
           const grpTitle = `${g.floor} ${g.group}`;
           const grpErrCodes = (g.err_codes && g.err_codes.length) ? ` (${g.err_codes.join(", ")})` : "";
           const detailsOpen = g.err_count > 0 ? " open" : "";
+          const countSummary = ventUnits.length > 0
+            ? `실내기 ${indoorOnCnt}/${indoorUnits.length} · 환기 ${ventOnCnt}/${ventUnits.length}`
+            : `가동 <b style="color:${g.on_count > 0 ? "#166534" : "#64748B"};">${g.on_count}/${uList.length}대</b>`;
           return `
             <div class="card hvac-grp-card" data-grp-idx="${idx}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <div>
                   <div style="font-size:14px;font-weight:800;color:#0F172A;">${esc(g.group)}${(g.odus && g.odus.length) ? ` <span style="font-size:11px;font-weight:700;color:#0369A1;">[${esc(g.odus.join(", "))}]</span>` : ""}</div>
-                  <div style="font-size:11.5px;color:#475569;">${esc(g.floor)} · 가동 <b style="color:${g.on_count > 0 ? "#166534" : "#64748B"};">${g.on_count}/${g.total}대</b> · 실내 ${g.avg_room_temp ?? "-"}°C · 설정 ${g.avg_set_temp ?? "-"}°C (${esc(g.top_mode)})</div>
+                  <div style="font-size:11.5px;color:#475569;">${esc(g.floor)} · ${countSummary} · 실내 ${g.avg_room_temp ?? "-"}°C · 설정 ${g.avg_set_temp ?? "-"}°C (${esc(g.top_mode)})</div>
                 </div>
                 ${g.err_count > 0 ? `<span class="badge badge-danger">오류 ${g.err_count}${esc(grpErrCodes)}</span>` : ""}
               </div>
               <div class="hvac-ctrl-row">
                 <button type="button" class="hvac-mini-btn on hvac-act-btn" data-act="ON" data-ids='${idsJson}' data-label="${esc(grpTitle)}">▶️ 켜기</button>
-                <button type="button" class="hvac-mini-btn off hvac-act-btn" data-act="OFF" data-ids='${idsJson}' data-label="${esc(grpTitle)}">⏹️ 끄기</button>
+                <button type="button" class="hvac-mini-btn off hvac-act-btn" data-act="OFF" data-ids='${idsJson}' data-label="${esc(grpTitle)}">⏹️ ${ventUnits.length > 0 ? "전체 OFF" : "관별 OFF"}</button>
+                ${ventUnits.length > 0 && indoorIds.length > 0 ? `<button type="button" class="hvac-mini-btn off hvac-act-btn" data-act="OFF" data-ids='${indoorIdsJson}' data-label="${esc(grpTitle)} 실내기">❄️ 실내기만 OFF</button>` : ""}
                 <select class="hvac-temp-sel" id="hvacTempSel_${idx}">${tempOpts.join("")}</select>
                 <select class="hvac-temp-sel" id="hvacModeSel_${idx}">
                   <option value="">모드유지</option>

@@ -107,6 +107,41 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("odu[00]", snap.get("odus", []))
         self.assertEqual(snap["units"][0]["odu"], "odu[00]")
         self.assertEqual(snap["groups"][0]["odus"], ["odu[00]"])
+        self.assertEqual(snap["groups"][0]["indoor_total"], 1)
+        self.assertEqual(snap["groups"][0]["indoor_on_count"], 1)
+        self.assertEqual(snap["groups"][0]["indoor_unit_ids"], ["2F-6"])
+
+    def test_enqueue_hvac_command_deduplicates_recent_pending(self) -> None:
+        from app import sheets_service
+
+        now_str = sheets_service.kst_now().strftime("%Y-%m-%d %H:%M:%S")
+        existing_q = pd.DataFrame([
+            {
+                "명령ID": "CMD-EXISTING-1",
+                "요청일시": now_str,
+                "요청자": "송재륭",
+                "출처": "QuickCheck",
+                "대상요약": "2층 202호 OFF",
+                "대상주소목록": "2F-0,2F-1",
+                "제어내용JSON": '{"power": "OFF"}',
+                "상태": "PENDING",
+                "실행일시": "",
+                "실행결과": "대기중",
+            }
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=existing_q),
+            patch.object(sheets_service, "append_ws_row", side_effect=AssertionError("중복 명령은 append하면 안 됩니다")),
+        ):
+            res = sheets_service.enqueue_hvac_remote_command(
+                actor="송재륭",
+                target_summary="2층 202호 OFF",
+                unit_ids=["2F-0", "2F-1"],
+                power="OFF",
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res.get("deduplicated"))
+        self.assertEqual(res["command_id"], "CMD-EXISTING-1")
 
 
 if __name__ == "__main__":

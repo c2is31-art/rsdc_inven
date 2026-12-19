@@ -2358,9 +2358,14 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "floor": u["floor"],
             "group": u["group"],
             "unit_ids": [],
+            "indoor_unit_ids": [],
             "odus": [],
             "on_count": 0,
             "off_count": 0,
+            "indoor_total": 0,
+            "indoor_on_count": 0,
+            "vent_total": 0,
+            "vent_on_count": 0,
             "err_count": 0,
             "err_codes": [],
             "r_temps": [],
@@ -2368,6 +2373,16 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "modes": [],
         })
         g["unit_ids"].append(u["id"])
+        is_vent_unit = str(u.get("unit_type") or "") == "전열교환기"
+        if is_vent_unit:
+            g["vent_total"] += 1
+            if u["power"] == "ON":
+                g["vent_on_count"] += 1
+        else:
+            g["indoor_total"] += 1
+            g["indoor_unit_ids"].append(u["id"])
+            if u["power"] == "ON":
+                g["indoor_on_count"] += 1
         odu_val = str(u.get("odu") or "").strip()
         if odu_val and odu_val != "-" and odu_val not in g["odus"]:
             g["odus"].append(odu_val)
@@ -2505,16 +2520,49 @@ def enqueue_hvac_remote_command(
     if not ctrl_payload:
         return {"ok": False, "message": "전원·온도·모드·풍량 중 최소 1개 설정이 필요합니다."}
 
-    now_str = kst_now().strftime("%Y-%m-%d %H:%M:%S")
-    cmd_id = f"CMD-{kst_now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:5].upper()}"
+    now_dt = kst_now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    target_addr_str = ",".join(clean_ids)
+    ctrl_json_str = json.dumps(ctrl_payload, ensure_ascii=False)
+
+    # 최근 15초 내 동일 대상·동일 제어의 PENDING 중복 요청 방지
+    try:
+        q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+        if q_df is not None and not q_df.empty:
+            for prev in q_df.tail(10).iloc[::-1].fillna("").to_dict(orient="records"):
+                if str(prev.get("상태") or "").strip().upper() != "PENDING":
+                    continue
+                if str(prev.get("대상주소목록") or "").strip() != target_addr_str:
+                    continue
+                if str(prev.get("제어내용JSON") or "").strip() != ctrl_json_str:
+                    continue
+                req_raw = str(prev.get("요청일시") or "").strip()
+                try:
+                    req_dt = datetime.strptime(req_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+                    if (now_dt - req_dt).total_seconds() <= 15:
+                        prev_id = str(prev.get("명령ID") or "").strip()
+                        return {
+                            "ok": True,
+                            "command_id": prev_id,
+                            "status": "PENDING",
+                            "target_count": len(clean_ids),
+                            "deduplicated": True,
+                            "message": f"동일 제어 명령이 이미 대기중입니다 ({prev_id})",
+                        }
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    cmd_id = f"CMD-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:5].upper()}"
     row = {
         "명령ID": cmd_id,
         "요청일시": now_str,
         "요청자": (actor or "현장직원").strip(),
         "출처": "QuickCheck",
         "대상요약": (target_summary or f"{len(clean_ids)}대").strip()[:80],
-        "대상주소목록": ",".join(clean_ids),
-        "제어내용JSON": json.dumps(ctrl_payload, ensure_ascii=False),
+        "대상주소목록": target_addr_str,
+        "제어내용JSON": ctrl_json_str,
         "상태": "PENDING",
         "실행일시": "",
         "실행결과": "학원 PC(Ops Hub) 전달 대기중",
