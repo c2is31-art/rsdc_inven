@@ -9,7 +9,7 @@
   <title>러셀대치 퀵체크</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=5.0.8" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.0.9" />
 </head>
 <body>
   <header class="app-header">
@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.8 · 2026-12-19 20:35 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.9 · 2026-12-20 21:00 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -238,6 +238,7 @@
         <div id="scheduleSlotChips" class="floor-chips" style="margin-top:7px;"></div>
         <div id="scheduleFloorChips" class="floor-chips" style="margin-top:6px;"></div>
         <div id="scheduleSummaryBar" style="margin-top:8px;font-size:12px;font-weight:700;color:#1E3A8A;"></div>
+        <div id="scheduleParkingBanner" class="hidden" style="margin-top:6px;padding:6px 8px;border-radius:2px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:11.5px;color:#1E3A8A;line-height:1.4;"></div>
       </div>
 
       <div id="scheduleListContainer"></div>
@@ -262,6 +263,7 @@
         <div id="hvacSyncWarnBanner" class="hidden" style="margin-top:8px;padding:7px 9px;border-radius:2px;font-size:11.5px;font-weight:800;background:#FEF3C7;border:1px solid #FCD34D;color:#92400E;"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
           <input id="hvacSearchInput" type="search" class="text-input" placeholder="🔍 호실(601) · 구역(1관) · 기기명 검색" />
+          <button type="button" id="btnHvacIdleOff" class="btn-secondary hidden" style="flex-shrink:0;border-color:#FCD34D;color:#92400E;background:#FFFBEB;font-size:11.5px;padding:0 9px;">🪑 공실 OFF</button>
           <button type="button" id="btnHvacAllOff" class="btn-secondary" style="flex-shrink:0;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;font-size:11.5px;padding:0 9px;">🌙 전층 OFF</button>
         </div>
         <div id="hvacFloorChips" class="floor-chips" style="margin-top:7px;"></div>
@@ -436,10 +438,11 @@
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;">
         <button type="button" id="btnHvacUnitApply" class="btn-primary" style="flex:1;">✅ 이 기기만 제어 전송</button>
+        <button type="button" id="btnHvacModalFault" class="btn-secondary hidden" style="flex-shrink:0;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;font-size:12px;padding:0 11px;">🔧 고장신고 접수</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=5.0.8"></script>
+  <script src="/static/app.js?v=5.0.9"></script>
 </body>
 </html>

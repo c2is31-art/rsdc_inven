@@ -58,10 +58,12 @@ from app.sheets_service import (
     get_parking_portal_auth_cfg,
     get_daily_classroom_schedule,
     kst_now,
+    load_signage_portraits_bundle,
     normalize_battery_name,
     normalize_master_df,
     read_ws_df,
     record_visitor_parking_log,
+    register_special_teacher_plate,
     save_uploaded_photo,
     search_master_stock_matches,
     send_dooray_message,
@@ -74,12 +76,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.8"
-APP_UPDATED_AT = "2026-12-19 20:35 KST"
+APP_VERSION = "v5.0.9"
+APP_UPDATED_AT = "2026-12-20 21:00 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
-_PORTRAITS_CACHE: Dict[str, Any] = {}
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.8")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.9")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -177,6 +178,14 @@ class HvacControlRequest(BaseModel):
     mode: Optional[str] = None
     settemp: Optional[float] = None
     fanspeed: Optional[str] = None
+
+
+class SpecialTeacherPlateRequest(BaseModel):
+    teacher_name: str
+    plate: str
+    subject: str = ""
+    special_tag: str = "특강"
+    actor: str = ""
 
 
 GENERIC_PLACEHOLDER_NAMES = {
@@ -375,20 +384,12 @@ def get_today_schedule(
 
 
 @app.get("/api/signage/portraits")
-def get_signage_portraits(request: Request, token: str = Query(default="")):
-    """직원·조교 전용: 사이니지 강사진 얼굴 썸네일(WebP data URI) 번들 + 별칭 인덱스."""
+def get_signage_portraits(request: Request, refresh: bool = Query(default=False), token: str = Query(default="")):
+    """직원·조교 전용: 사이니지 강사진 얼굴 썸네일(로컬 JSON + Google Sheets `사이니지_강사사진` 병합)."""
     hdr_tok = request.headers.get("X-RSDC-Auth", "")
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="강사진 사진 조회는 직원·조교 인증이 필요합니다.")
-    if not PORTRAITS_JSON_PATH.is_file():
-        return {"count": 0, "portraits": {}, "aliases": {}, "group_names": []}
-    mtime = PORTRAITS_JSON_PATH.stat().st_mtime
-    if _PORTRAITS_CACHE.get("mtime") != mtime:
-        import json as _json
-
-        _PORTRAITS_CACHE["data"] = _json.loads(PORTRAITS_JSON_PATH.read_text(encoding="utf-8"))
-        _PORTRAITS_CACHE["mtime"] = mtime
-    data = _PORTRAITS_CACHE.get("data") or {}
+    data = load_signage_portraits_bundle(PORTRAITS_JSON_PATH, force_refresh=bool(refresh))
     return JSONResponse(
         {
             "count": data.get("count", 0),
@@ -396,7 +397,7 @@ def get_signage_portraits(request: Request, token: str = Query(default="")):
             "aliases": data.get("aliases", {}),
             "group_names": data.get("group_names", []),
         },
-        headers={"Cache-Control": "private, max-age=3600"},
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 
@@ -624,6 +625,25 @@ def post_parking_request(req: ParkingChangeRequest, request: Request):
     if not ok_r:
         raise HTTPException(status_code=400, detail=msg_r)
     return {"ok": True, "request_id": rid, "message": f"차량 변경 요청 등록 완료 ({rid})"}
+
+
+@app.post("/api/parking/special-teacher/plate")
+def post_special_teacher_plate(req: SpecialTeacherPlateRequest, request: Request):
+    """직원·조교 전용: 순수 특강 강사의 자동무한주차용 차량번호를 등록·갱신합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="직원 인증이 필요합니다.")
+    actor_nm = _require_real_name(req.actor or "현장직원", "작업자 실명")
+    ok_s, msg_s, info = register_special_teacher_plate(
+        teacher_name=req.teacher_name,
+        plate=req.plate,
+        subject=req.subject,
+        special_tag=req.special_tag,
+        actor_name=actor_nm,
+    )
+    if not ok_s:
+        raise HTTPException(status_code=400, detail=msg_s)
+    return {"ok": True, "message": msg_s, **info}
 
 
 @app.post("/api/tickets/submit")

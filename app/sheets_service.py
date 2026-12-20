@@ -61,7 +61,10 @@ SHEET_BIDET_HISTORY = "렌탈_비데점검수리이력"
 SHEET_PARKING_MASTER = "정기주차_차량마스터"
 SHEET_PARKING_REQUESTS = "정기주차_변경요청"
 SHEET_VISITOR_PARKING_LOG = "방문주차_등록이력"
+SHEET_SPEC_TEACHERS = "특강강사_차량마스터"
+SHEET_SPEC_LOGS = "특강강사_자동주차이력"
 SHEET_SIGNAGE_CONFIG = "사이니지_설정"
+SHEET_SIGNAGE_PORTRAITS = "사이니지_강사사진"
 SHEET_HVAC_SNAPSHOT = "에어컨_상태스냅샷"
 SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
 SHEET_HVAC_SCHEDULES = "에어컨_예약목록"
@@ -89,7 +92,17 @@ _VISITOR_PARKING_CACHE: Dict[str, Any] = {"ts": 0.0, "date": "", "local_mtime": 
 _VISITOR_PARKING_CACHE_TTL_SEC = 45.0
 
 PARKING_MASTER_COLUMNS: List[str] = [
-    "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고",
+    "슬롯번호", "구분", "차주명", "차량번호", "등록일_최근변경일", "비고", "삭제예정",
+]
+SPEC_TEACHER_COLUMNS: List[str] = [
+    "강사명", "과목", "특강구분", "차량번호", "뒷4자리", "활성여부", "비고", "수정일시",
+]
+SPEC_LOG_COLUMNS: List[str] = [
+    "이력ID", "처리일시", "대상일자", "강사명", "차량번호", "수업시간",
+    "특강구분", "강의실", "적용권종", "처리결과", "상세메시지",
+]
+SIGNAGE_PORTRAITS_COLUMNS: List[str] = [
+    "강사명", "is_group", "data_uri", "수정일시",
 ]
 PARKING_REQUEST_COLUMNS: List[str] = [
     "요청ID", "요청일시", "구분", "요청자명", "변경유형",
@@ -200,6 +213,8 @@ LOCAL_FILE_MAP: Dict[str, Path] = {
     SHEET_PARKING_MASTER: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_master.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_master.json"),
     SHEET_PARKING_REQUESTS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "parking_requests.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "parking_requests.json"),
     SHEET_VISITOR_PARKING_LOG: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "visitor_parking_logs.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "visitor_parking_logs.json"),
+    SHEET_SPEC_TEACHERS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "special_lecture_teachers.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "special_lecture_teachers.json"),
+    SHEET_SPEC_LOGS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "special_lecture_parking_logs.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "special_lecture_parking_logs.json"),
 }
 
 _GS_CACHE: Dict[str, Any] = {"bundle": None, "ts": 0.0}
@@ -1411,6 +1426,7 @@ def get_my_parking_status(user_name: str) -> Dict[str, Any]:
     if not pk_df.empty:
         m = pk_df[pk_df["차주명"].astype(str).apply(lambda s: clean_u == re.sub(r"\s+", "", s).lower())]
         for _, r in m.iterrows():
+            del_flag = str(r.get("삭제예정", "")).strip().upper()
             reg_list.append({
                 "슬롯번호": str(r.get("슬롯번호", "")),
                 "구분": str(r.get("구분", "")),
@@ -1418,6 +1434,7 @@ def get_my_parking_status(user_name: str) -> Dict[str, Any]:
                 "차량번호": mask_plate_number(r.get("차량번호", "")),
                 "등록일_최근변경일": str(r.get("등록일_최근변경일", "")),
                 "비고": str(r.get("비고", "")),
+                "삭제예정": "Y" if del_flag in ("Y", "YES", "1", "TRUE", "예", "삭제예정") else "",
             })
 
     req_list: List[Dict[str, Any]] = []
@@ -2131,6 +2148,238 @@ def load_signage_schedule_rows(force_refresh: bool = False) -> Tuple[List[Dict[s
     return rows_norm, (source or "unavailable"), fetched_at
 
 
+_PORTRAITS_SHEET_LOCK = threading.Lock()
+_PORTRAITS_SHEET_CACHE: Dict[str, Any] = {"ts": 0.0, "mtime": None, "payload": None}
+
+
+def _norm_teacher_key_parking(name: Any) -> str:
+    s = re.sub(r"\s+", "", str(name or "").strip())
+    s = re.sub(r"\([^)]*\)", "", s)
+    s = re.sub(r"(선생님|강사님|강사|T|t)$", "", s)
+    return s.lower()
+
+
+def _is_valid_instructor_schedule_row(row: Dict[str, Any]) -> bool:
+    teacher = str(row.get("선생님") or row.get("강사명") or "").strip()
+    note = str(row.get("비고") or "").strip()
+    badge = str(row.get("배지") or "").strip()
+    subject = str(row.get("과목") or row.get("강좌명") or "").strip()
+    if not teacher:
+        return False
+    if "휴강" in badge or "휴강" in teacher or "휴강" in note or "노출제외" in badge:
+        return False
+    if "설명회" in teacher or "설명회" in note or "설명회" in subject:
+        return False
+    if "고사장" in note or "고사장" in teacher:
+        return False
+    if "대기" in note and "강의실" in teacher:
+        return False
+    return True
+
+
+def _build_regular_parking_owner_map() -> Tuple[Dict[str, Dict[str, str]], set]:
+    """정기주차 69대 마스터(강사/공란 구분)와 전체 배정표 정규단과 강사 키셋을 반환합니다."""
+    pk_map: Dict[str, Dict[str, str]] = {}
+    try:
+        pk_df = read_ws_df(SHEET_PARKING_MASTER, PARKING_MASTER_COLUMNS)
+        if pk_df is not None and not pk_df.empty:
+            for _, r in pk_df.iterrows():
+                cat = str(r.get("구분") or "").strip()
+                if cat and cat != "강사":
+                    continue
+                owner = str(r.get("차주명") or "").strip()
+                k = _norm_teacher_key_parking(owner)
+                if k:
+                    pk_map.setdefault(k, {
+                        "슬롯번호": str(r.get("슬롯번호") or "").strip(),
+                        "차주명": owner,
+                        "차량번호": _norm_plate(r.get("차량번호")),
+                    })
+    except Exception:
+        pass
+
+    reg_teachers: set = set()
+    try:
+        all_rows, _, _ = load_signage_schedule_rows(force_refresh=False)
+        for r in all_rows:
+            if not _is_valid_instructor_schedule_row(r):
+                continue
+            if "특강" in str(r.get("비고") or "").strip():
+                continue
+            raw_t = str(r.get("선생님") or "").strip()
+            tk = _norm_teacher_key_parking(raw_t)
+            if tk:
+                reg_teachers.add(tk)
+            for tok in re.split(r"[,·/+&\s]+", raw_t):
+                sub_k = _norm_teacher_key_parking(tok)
+                if sub_k and len(sub_k) >= 2:
+                    reg_teachers.add(sub_k)
+    except Exception:
+        pass
+    return pk_map, reg_teachers
+
+
+def _match_teacher_in_map(teacher_name: str, lookup: Dict[str, Any]) -> Optional[Any]:
+    if not lookup:
+        return None
+    tk = _norm_teacher_key_parking(teacher_name)
+    if tk and tk in lookup:
+        return lookup[tk]
+    for tok in re.split(r"[,·/+&\s]+", str(teacher_name or "")):
+        sk = _norm_teacher_key_parking(tok)
+        if sk and len(sk) >= 2 and sk in lookup:
+            return lookup[sk]
+    return None
+
+
+def _teacher_has_regular_class(teacher_name: str, reg_teachers: set) -> bool:
+    if not reg_teachers:
+        return False
+    tk = _norm_teacher_key_parking(teacher_name)
+    if tk and tk in reg_teachers:
+        return True
+    for tok in re.split(r"[,·/+&\s]+", str(teacher_name or "")):
+        sk = _norm_teacher_key_parking(tok)
+        if sk and len(sk) >= 2 and sk in reg_teachers:
+            return True
+    return False
+
+
+def register_special_teacher_plate(
+    teacher_name: str,
+    plate: str,
+    subject: str = "",
+    special_tag: str = "특강",
+    actor_name: str = "QuickCheck",
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """
+    순수 특강 강사의 차량번호를 `특강강사_차량마스터`에 등록·갱신합니다.
+    정기주차(69대) 보유 강사 또는 정규단과 병행 강사는 중복 방지 차원에서 차단합니다.
+    """
+    clean_t = re.sub(r"\s+", " ", str(teacher_name or "").strip())
+    norm_p = _norm_plate(plate)
+    digits = re.findall(r"\d", norm_p)
+    last4 = "".join(digits[-4:]) if len(digits) >= 4 else "".join(digits)
+    if len(_norm_teacher_key_parking(clean_t)) < 2:
+        return False, "강사명을 2자 이상 정확히 입력하세요.", {}
+    if len(last4) < 4:
+        return False, "차량번호(숫자 4자리 이상 포함, 예: 12가3456)를 정확히 입력하세요.", {}
+
+    pk_map, reg_teachers = _build_regular_parking_owner_map()
+    reg_hit = _match_teacher_in_map(clean_t, pk_map)
+    if reg_hit:
+        return (
+            False,
+            f"'{clean_t}' 강사는 정기주차(슬롯 {reg_hit.get('슬롯번호', '-')}) 등록 강사이므로 특강 자동할인 대상이 아닙니다.",
+            {},
+        )
+    if _teacher_has_regular_class(clean_t, reg_teachers):
+        return (
+            False,
+            f"'{clean_t}' 강사는 정규단과 수업을 진행하므로 건물 정기주차 지급 대상(순수 특강 제외)입니다.",
+            {},
+        )
+
+    sp_df = read_ws_df(SHEET_SPEC_TEACHERS, SPEC_TEACHER_COLUMNS)
+    rows = sp_df.fillna("").to_dict(orient="records") if (sp_df is not None and not sp_df.empty) else []
+    target_key = _norm_teacher_key_parking(clean_t)
+    now_s = get_kst_now()
+    updated = False
+    for row in rows:
+        if _norm_teacher_key_parking(row.get("강사명")) == target_key:
+            row["차량번호"] = norm_p
+            row["뒷4자리"] = last4
+            row["활성여부"] = "Y"
+            if subject and not str(row.get("과목") or "").strip():
+                row["과목"] = subject.strip()
+            if special_tag and not str(row.get("특강구분") or "").strip():
+                row["특강구분"] = special_tag.strip()
+            row["비고"] = f"QuickCheck 입력({actor_name})"
+            row["수정일시"] = now_s
+            updated = True
+            break
+    if not updated:
+        rows.append({
+            "강사명": clean_t,
+            "과목": subject.strip(),
+            "특강구분": special_tag.strip() or "특강",
+            "차량번호": norm_p,
+            "뒷4자리": last4,
+            "활성여부": "Y",
+            "비고": f"QuickCheck 신규입력({actor_name})",
+            "수정일시": now_s,
+        })
+
+    new_df = pd.DataFrame(rows, columns=SPEC_TEACHER_COLUMNS)
+    ok_w, msg_w = overwrite_ws_df(SHEET_SPEC_TEACHERS, new_df, SPEC_TEACHER_COLUMNS)
+    if not ok_w:
+        return False, f"특강강사 차량마스터 저장 실패: {msg_w}", {}
+    return True, f"{clean_t} 강사 차량번호 등록 완료 ({mask_plate_number(norm_p)})", {
+        "teacher": clean_t,
+        "masked_plate": mask_plate_number(norm_p),
+        "last4": last4,
+        "sync_msg": msg_w,
+    }
+
+
+def load_signage_portraits_bundle(portraits_json_path: Path, force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    로컬 `signage_portraits.json`을 베이스로 읽고, Google Sheets `사이니지_강사사진`
+    신규/갱신 썸네일을 병합해 Render 재배포 없이도 최신 강사 사진이 노출되게 합니다.
+    """
+    base_mtime = portraits_json_path.stat().st_mtime if portraits_json_path.is_file() else None
+    now_mono = time.time()
+    with _PORTRAITS_SHEET_LOCK:
+        cached = _PORTRAITS_SHEET_CACHE.get("payload")
+        if (
+            not force_refresh
+            and cached is not None
+            and _PORTRAITS_SHEET_CACHE.get("mtime") == base_mtime
+            and (now_mono - float(_PORTRAITS_SHEET_CACHE.get("ts") or 0.0) < 300.0)
+        ):
+            return dict(cached)
+
+    portraits: Dict[str, str] = {}
+    aliases: Dict[str, str] = {}
+    group_names: List[str] = []
+    if portraits_json_path.is_file():
+        try:
+            raw = json.loads(portraits_json_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                portraits = dict(raw.get("portraits") or {})
+                aliases = dict(raw.get("aliases") or {})
+                group_names = list(raw.get("group_names") or [])
+        except Exception:
+            pass
+
+    group_set = set(group_names)
+    try:
+        df_s = read_ws_df(SHEET_SIGNAGE_PORTRAITS, SIGNAGE_PORTRAITS_COLUMNS)
+        if df_s is not None and not df_s.empty:
+            for _, row in df_s.iterrows():
+                nm = str(row.get("강사명") or "").strip()
+                uri = str(row.get("data_uri") or "").strip()
+                is_grp = str(row.get("is_group") or "").strip().upper() in ("Y", "TRUE", "1")
+                if nm and uri.startswith("data:image/"):
+                    portraits[nm] = uri
+                    if is_grp:
+                        group_set.add(nm)
+    except Exception:
+        pass
+
+    payload = {
+        "count": len(portraits),
+        "portraits": portraits,
+        "aliases": aliases,
+        "group_names": sorted(group_set),
+    }
+    with _PORTRAITS_SHEET_LOCK:
+        _PORTRAITS_SHEET_CACHE["ts"] = now_mono
+        _PORTRAITS_SHEET_CACHE["mtime"] = base_mtime
+        _PORTRAITS_SHEET_CACHE["payload"] = payload
+    return dict(payload)
+
+
 def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool = False) -> Dict[str, Any]:
     """
     지정 날짜(기본 KST 오늘)의 수업 및 강의실 배정 현황과 시간대별 빈 강의실을 반환합니다.
@@ -2210,6 +2459,103 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
             if rm_key in r_hmap:
                 it["hvac_info"] = r_hmap[rm_key]
 
+    # 특강 강사 자동무한주차 상태 매핑 (정기주차 69대·정규겸임 vs 순수 특강 분리)
+    pk_map, reg_teachers = _build_regular_parking_owner_map()
+    sp_lookup: Dict[str, Dict[str, str]] = {}
+    try:
+        sp_df = read_ws_df(SHEET_SPEC_TEACHERS, SPEC_TEACHER_COLUMNS)
+        if sp_df is not None and not sp_df.empty:
+            for _, r in sp_df.iterrows():
+                if str(r.get("활성여부") or "Y").strip().upper() in ("N", "NO", "0", "FALSE"):
+                    continue
+                tnm = str(r.get("강사명") or "").strip()
+                k = _norm_teacher_key_parking(tnm)
+                if k:
+                    sp_lookup[k] = {
+                        "강사명": tnm,
+                        "차량번호": _norm_plate(r.get("차량번호")),
+                    }
+    except Exception:
+        pass
+
+    done_today_keys: set = set()
+    try:
+        log_df = read_ws_df(SHEET_SPEC_LOGS, SPEC_LOG_COLUMNS)
+        if log_df is not None and not log_df.empty:
+            for _, r in log_df.iterrows():
+                if str(r.get("대상일자") or "").strip() != t_date_iso:
+                    continue
+                res_s = str(r.get("처리결과") or "").strip()
+                if "완료" in res_s or "성공" in res_s:
+                    lk = _norm_teacher_key_parking(r.get("강사명"))
+                    if lk:
+                        done_today_keys.add(lk)
+    except Exception:
+        pass
+
+    sp_seen_teachers: Dict[str, str] = {}
+    for it in matched:
+        if "특강" not in str(it.get("비고") or "").strip() or not _is_valid_instructor_schedule_row(it):
+            continue
+        t_name = str(it.get("선생님") or "").strip()
+        tk = _norm_teacher_key_parking(t_name)
+        reg_hit = _match_teacher_in_map(t_name, pk_map)
+        if reg_hit:
+            it["parking_info"] = {
+                "eligibility": "regular_parked",
+                "status": "regular",
+                "label": f"정기주차 보유 (슬롯 {reg_hit.get('슬롯번호', '-')})",
+                "can_register": False,
+            }
+            continue
+        if _teacher_has_regular_class(t_name, reg_teachers):
+            it["parking_info"] = {
+                "eligibility": "regular_unregistered",
+                "status": "regular_unregistered",
+                "label": "정규겸임 · 정기주차 지급대상",
+                "can_register": False,
+            }
+            continue
+
+        sp_rec = _match_teacher_in_map(t_name, sp_lookup)
+        plate_val = str((sp_rec or {}).get("차량번호") or "").strip()
+        if plate_val:
+            masked_p = mask_plate_number(plate_val)
+            if tk and tk in done_today_keys:
+                it["parking_info"] = {
+                    "eligibility": "pure_special",
+                    "status": "registered",
+                    "label": f"무한주차 등록완료 ({masked_p})",
+                    "masked_plate": masked_p,
+                    "can_register": True,
+                }
+                sp_seen_teachers[tk] = "registered"
+            else:
+                it["parking_info"] = {
+                    "eligibility": "pure_special",
+                    "status": "waiting",
+                    "label": f"입차대기 · 자동무한 대상 ({masked_p})",
+                    "masked_plate": masked_p,
+                    "can_register": True,
+                }
+                sp_seen_teachers.setdefault(tk or t_name, "waiting")
+        else:
+            it["parking_info"] = {
+                "eligibility": "pure_special",
+                "status": "no_plate",
+                "label": "차량번호 미입력 (자동무한 대기)",
+                "masked_plate": "",
+                "can_register": True,
+            }
+            sp_seen_teachers.setdefault(tk or t_name, "no_plate")
+
+    special_parking_summary = {
+        "target_teachers": len(sp_seen_teachers),
+        "registered": sum(1 for v in sp_seen_teachers.values() if v == "registered"),
+        "waiting": sum(1 for v in sp_seen_teachers.values() if v == "waiting"),
+        "no_plate": sum(1 for v in sp_seen_teachers.values() if v == "no_plate"),
+    }
+
     return {
         "ok": True,
         "target_date": t_date_iso,
@@ -2225,6 +2571,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "floors": floor_order,
         "classes": matched,
         "empty_rooms_by_slot": empty_rooms_by_slot,
+        "special_parking_summary": special_parking_summary,
     }
 
 
@@ -2257,6 +2604,91 @@ def _is_excluded_hvac_unit(uid: str, name: str = "") -> bool:
 _HVAC_SNAP_LOCK = threading.Lock()
 _HVAC_SNAP_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _HVAC_SNAP_TTL_SEC = 25.0
+
+
+LG_HVAC_ERROR_GUIDE: Dict[str, Dict[str, str]] = {
+    "CH01": {"title": "실내기 흡입 공기 온도 센서 이상", "cause": "실내기 공기 온도 센서 단선·단락 또는 커넥터 접촉 불량", "first_check": "전용 차단기 5분 전원 리셋 후 재발 확인", "triage": "재발 시 LG A/S 접수 (센서 교체)", "urgency": "P1 (당일·24시간 내)"},
+    "CH02": {"title": "실내기 입구 배관 온도 센서 이상", "cause": "입구 배관 온도 센서 단선·단락 또는 접촉 불량", "first_check": "차단기 5분 리셋 후 동일 코드 재발 여부 점검", "triage": "재발 시 LG A/S 접수 (배관 센서 교체)", "urgency": "P1 (당일·24시간 내)"},
+    "CH03": {"title": "유선 리모컨 ↔ 실내기 통신 불량", "cause": "벽면 유선 리모컨과 실내기 메인 기판 통신선 이상", "first_check": "전원 리셋 후 리모컨 깜빡임·먹통 여부 확인", "triage": "재발 시 LG A/S 접수 (리모컨 배선/기판)", "urgency": "P1 (당일·24시간 내)"},
+    "CH04": {"title": "실내기 배수펌프 이상 · 만수(물고임) 감지", "cause": "배수펌프 고장·배수관 막힘으로 천장 누수 방지 정지", "first_check": "즉시 전원 OFF 유지, 천장 젖음/누수 여부 확인", "triage": "즉시 전원 OFF 후 LG A/S·설비 긴급 접수", "urgency": "P0 (즉시·2시간 내)"},
+    "CH05": {"title": "실내기 ↔ 실외기 통신 불량", "cause": "실내·외기 간 통신 신호 두절 또는 실외기 차단 상태", "first_check": "동일 실외기(ODU) 그룹 동시 발생 확인 및 5분 리셋", "triage": "리셋 후 재발 시 LG A/S 접수 (통신선/기판)", "urgency": "P1 (당일·24시간 내)"},
+    "CH06": {"title": "실내기 출구 배관 온도 센서 이상", "cause": "출구(가스관) 온도 센서 단선·단락 또는 저항 이상", "first_check": "전용 차단기 5분 리셋 후 재발 확인", "triage": "재발 시 LG A/S 접수 (출구 센서 교체)", "urgency": "P1 (당일·24시간 내)"},
+    "CH09": {"title": "실내기 EEPROM 메모리 오류", "cause": "메인 PCB 설정 메모리 손상 또는 순간 정전 영향", "first_check": "전용 차단기 5분 이상 완전 차단 후 재투입", "triage": "재발 시 LG A/S 접수 (기판 점검)", "urgency": "P1 (당일·24시간 내)"},
+    "CH10": {"title": "실내기 팬 모터(BLDC) 구속/이상", "cause": "송풍 팬 회전 미감지, 날개 이물질 걸림 또는 모터 고장", "first_check": "흡입 그릴·필터 이물질 확인 후 전원 5분 리셋", "triage": "재발 시 LG A/S 접수 (팬 모터/기판)", "urgency": "P1 (당일·24시간 내)"},
+    "CH12": {"title": "실내기 중간 배관 온도 센서 이상", "cause": "열교환기 중간 배관 온도 센서 단선·단락", "first_check": "전용 차단기 5분 리셋 후 재발 확인", "triage": "재발 시 LG A/S 접수 (센서 점검)", "urgency": "P1 (당일·24시간 내)"},
+    "CH21": {"title": "인버터 압축기 DC Peak(과전류) 보호", "cause": "압축기 과부하·과전류 또는 실외기 환기 불량", "first_check": "실외기실 루버/환기창 개방 및 차단기 5분 리셋", "triage": "재발 시 LG A/S 접수 (인버터/압축기)", "urgency": "P1 (당일·24시간 내)"},
+    "CH22": {"title": "실외기 입력 CT 과전류 이상", "cause": "실외기 소비전류 기준 초과(고압·전압 불안정 등)", "first_check": "실외기 주변 적재물 제거 및 차단기 5분 리셋", "triage": "재발 시 전기실·LG A/S 합동 점검", "urgency": "P1 (당일·24시간 내)"},
+    "CH26": {"title": "인버터 압축기 초기 구동 실패", "cause": "압축기 기동 회전 감지 실패 또는 고착·인버터 이상", "first_check": "전용 차단기 5분 리셋 후 재기동 확인", "triage": "재발 시 LG A/S 접수 필수 (압축기/인버터)", "urgency": "P1 (당일·24시간 내)"},
+    "CH32": {"title": "인버터 압축기 토출 온도 과다 상승", "cause": "냉매 부족·누설, 팽창밸브(EEV) 막힘 또는 열교환기 오염", "first_check": "동일 실외기 묶음 기기 전체 영향·통풍 상태 확인", "triage": "LG A/S 접수 필수 (냉매량·EEV 점검)", "urgency": "P1 (당일·24시간 내)"},
+    "CH34": {"title": "고압 과다 상승 보호 정지", "cause": "실외기 열방출 불량(환기창 닫힘·먼지) 또는 고압 스위치 작동", "first_check": "실외기실 환기창 개방·장애물 제거 후 5분 리셋", "triage": "환기 확보 후 재발 시 LG A/S 접수", "urgency": "P1 (당일·24시간 내)"},
+    "CH35": {"title": "저압 과다 하강 보호 정지", "cause": "냉매 누설/부족 또는 실내기 필터 극심한 막힘", "first_check": "실내기 흡입 필터 먼지 확인 및 5분 리셋", "triage": "청소·리셋 후 재발 시 LG A/S 접수", "urgency": "P1 (당일·24시간 내)"},
+    "CH38": {"title": "냉매 부족(누설) 감지", "cause": "시스템 배관·열교환기 냉매 누설로 압력 미형성", "first_check": "반복 가동 금지(압축기 보호), 토출 온도 확인", "triage": "LG A/S 접수 필수 (누설 탐지·냉매 보충)", "urgency": "P1 (당일·24시간 내)"},
+    "CH41": {"title": "실외기 압축기 토출 온도 센서 이상", "cause": "실외기 압축기 상단 토출 센서 단선·단락", "first_check": "전원 리셋 후 동일 코드 재발 확인", "triage": "LG A/S 접수 (실외기 토출 센서 교체)", "urgency": "P1 (당일·24시간 내)"},
+    "CH44": {"title": "실외 외기 온도 센서 이상", "cause": "실외기 외부 공기 온도 센서 단선·단락·오염", "first_check": "전용 차단기 5분 리셋 후 재발 확인", "triage": "재발 시 LG A/S 접수 (실외 온도 센서)", "urgency": "P2 (3일 이내)"},
+    "CH45": {"title": "실외기 응축기 온도 센서 이상", "cause": "실외기 열교환기 배관 온도 센서 단선·단락", "first_check": "전용 차단기 5분 리셋 후 재발 확인", "triage": "재발 시 LG A/S 접수 (배관 센서 교체)", "urgency": "P1 (당일·24시간 내)"},
+    "CH51": {"title": "실내기 접속 용량(조합비) 초과 오류", "cause": "실외기-실내기 조합 용량 초과 또는 주소 설정 충돌", "first_check": "최근 증설·리셋 여부 확인 및 중앙제어·실외기 5분 리셋", "triage": "재발 시 LG A/S 접수 (주소·조합 설정)", "urgency": "P1 (당일·24시간 내)"},
+    "CH53": {"title": "실외기 ↔ 실내기 통신 불량", "cause": "RS-485 통신선 단선·접촉 불량 또는 전원 차단", "first_check": "동일 ODU 전체 전원·차단기 확인 후 5분 리셋", "triage": "재발 시 LG A/S 접수 (통신선/기판)", "urgency": "P1 (당일·24시간 내)"},
+    "CH60": {"title": "실외기 PCB EEPROM 체크섬 오류", "cause": "실외기 메인 제어기판 메모리 오류", "first_check": "실외기 전원 차단기 5분 차단 후 재투입", "triage": "재발 시 LG A/S 접수 (실외기 PCB)", "urgency": "P1 (당일·24시간 내)"},
+    "CH61": {"title": "실외기 응축기 온도 과잉 상승", "cause": "실외기 통풍 불량·먼지 적재 또는 실외 팬 이상", "first_check": "실외기실 환기창·장애물 제거 후 5분 리셋", "triage": "환기 조치 후 재발 시 LG A/S 접수", "urgency": "P1 (당일·24시간 내)"},
+    "CH62": {"title": "실외기 인버터 방열판 과열", "cause": "실외기 주변 통풍 불량·방열판 오염·팬 구속", "first_check": "환기 확보·장애물 제거 후 10분 냉각 재가동", "triage": "재발 시 LG A/S 접수 (실외 팬/방열판)", "urgency": "P1 (당일·24시간 내)"},
+    "CH67": {"title": "실외기 BLDC 팬 모터 구속 오류", "cause": "실외기 팬 이물질(비닐·적설·결빙) 끼임 또는 모터 고장", "first_check": "팬 주변 이물질/결빙 제거 후 전원 5분 리셋", "triage": "재발 시 LG A/S 접수 (실외 팬 모터)", "urgency": "P1 (당일·24시간 내)"},
+    "CH73": {"title": "입력 순간 과전류 · 전원 노이즈", "cause": "실외기 입력전원 서지/과전류 유입", "first_check": "건물 메인 분전반 전압 확인 및 5분 리셋", "triage": "반복 시 전기실·LG A/S 합동 점검", "urgency": "P1 (당일·24시간 내)"},
+    "CH91": {"title": "중앙제어기 통신·연동 오류", "cause": "중앙제어기(ACP/AC Manager) 통신 단선·주소 충돌", "first_check": "중앙제어기 통신선/전원 재기동 및 현장 단독 운전 점검", "triage": "지속 시 LG A/S·네트워크 점검", "urgency": "P2 (3일 이내)"},
+}
+
+
+def get_hvac_error_guide(error_code: str, unit_type: str = "실내기") -> Optional[Dict[str, str]]:
+    raw = str(error_code or "").strip()
+    if not raw:
+        return None
+    s = re.sub(r"[^A-Za-z0-9]", "", raw).upper()
+    norm = f"CH{int(s):02d}" if s.isdigit() and len(s) <= 2 else (f"CH{s}" if s.isdigit() else s)
+    m_ec = re.match(r"^(?:CH|E)(\d+)$", norm)
+    if m_ec:
+        num = m_ec.group(1)
+        norm = f"CH{int(num):02d}" if len(num) <= 2 else f"CH{num}"
+    if norm in LG_HVAC_ERROR_GUIDE:
+        return {"code": norm, **LG_HVAC_ERROR_GUIDE[norm]}
+    num_m = re.search(r"(\d+)", norm)
+    n_val = int(num_m.group(1)) if num_m else -1
+    if str(unit_type) == "전열교환기":
+        return {"code": norm or raw, "title": f"전열교환기 이상 ({norm or raw})", "cause": "급·배기 팬 구속, 필터/소자 막힘 또는 통신 오류", "first_check": "전용 차단기 5분 리셋 후 송풍 전환 점검", "triage": "재발 시 LG A/S 접수 (전열교환기)", "urgency": "P2 (3일 이내)"}
+    if 1 <= n_val <= 19:
+        return {"code": norm, "title": f"실내기 센서·드레인·통신 계열 이상 ({norm})", "cause": "실내기 센서·리모컨 통신·드레인 계통 이상", "first_check": "차단기 5분 리셋 및 천장 누수 여부 우선 확인", "triage": "재발 시 LG A/S 접수", "urgency": "P1 (당일·24시간 내)"}
+    if 20 <= n_val <= 39:
+        return {"code": norm, "title": f"실외기 압축기·과전류·냉매 압력 보호 ({norm})", "cause": "Multi V 실외기 인버터 과전류 또는 고·저압 보호 정지", "first_check": "실외기실 루버·환기창 개방 확인 후 5분 리셋", "triage": "재발 시 LG A/S 접수 (압축기/냉매)", "urgency": "P1 (당일·24시간 내)"}
+    return {"code": norm or raw, "title": f"시스템 공조 에러 ({norm or raw})", "cause": "LG 중앙제어기에서 이상 상태 코드가 감지되었습니다.", "first_check": "동일 구역 다른 기기 정상 여부 확인 후 5분 리셋", "triage": "지속 시 고장신고 접수 및 LG A/S 의뢰", "urgency": "P1 (당일·24시간 내)"}
+
+
+def _get_occupied_classroom_rooms(preheat_margin_min: int = 40) -> Tuple[set, bool]:
+    """오늘 수업·예냉(시작 40분 전~종료)에 해당하는 강의실 호실 집합과 배정표 로딩 성공 여부를 반환합니다."""
+    now_dt = kst_now()
+    cur_m = now_dt.hour * 60 + now_dt.minute
+    occupied: set = set()
+    try:
+        rows, _, _ = load_signage_schedule_rows(force_refresh=False)
+    except Exception:
+        return occupied, False
+    if not rows:
+        return occupied, False
+    for r in rows:
+        if not _match_schedule_date(r.get("날짜", ""), now_dt):
+            continue
+        if "휴강" in str(r.get("비고") or "") or "휴강" in str(r.get("배지") or ""):
+            continue
+        rk_raw = str(r.get("강의실_표준") or r.get("강의실") or "").strip()
+        if "별관" in rk_raw:
+            continue
+        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", rk_raw)
+        if not m_rm:
+            continue
+        st_m, en_m = _parse_lesson_minutes(r.get("수업시간", ""))
+        if st_m is None:
+            continue
+        eff_en = en_m if en_m is not None else (st_m + 180)
+        if (st_m - preheat_margin_min) <= cur_m <= eff_en:
+            occupied.add(f"{m_rm.group(1)}호")
+    return occupied, True
 
 
 def _read_local_hvac_fallback() -> Tuple[str, List[Dict[str, Any]]]:
@@ -2302,13 +2734,14 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             st_txt = str(r.get("상태") or "🟢 정상")
             m_err = re.search(r"오류\(([^)]+)\)", st_txt)
             err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
-            units.append({
+            u_type = str(r.get("기기유형") or "실내기")
+            u_item = {
                 "id": uid,
                 "controller": str(r.get("컨트롤러") or ""),
                 "floor": str(r.get("층") or "기타"),
                 "group": str(r.get("그룹명") or "기타"),
                 "name": str(r.get("기기명") or uid),
-                "unit_type": str(r.get("기기유형") or "실내기"),
+                "unit_type": u_type,
                 "odu": str(r.get("실외기") or "-").strip() or "-",
                 "power": str(r.get("전원") or "OFF"),
                 "mode": str(r.get("운전모드") or "-"),
@@ -2319,7 +2752,10 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "status": st_txt,
                 "is_error": bool(err_code),
                 "error_code": err_code,
-            })
+            }
+            if err_code:
+                u_item["error_guide"] = get_hvac_error_guide(err_code, u_type)
+            units.append(u_item)
     else:
         source = "local_cache"
         fetched_at, local_units = _read_local_hvac_fallback()
@@ -2331,13 +2767,14 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             st_txt = str(u.get("상태") or "🟢 정상")
             m_err = re.search(r"오류\(([^)]+)\)", st_txt)
             err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
-            units.append({
+            u_type = str(u.get("기기유형") or "실내기")
+            u_item = {
                 "id": uid,
                 "controller": str(u.get("컨트롤러") or ""),
                 "floor": str(u.get("층") or "기타"),
                 "group": str(u.get("그룹명") or "기타"),
                 "name": str(u.get("기기명") or uid),
-                "unit_type": str(u.get("기기유형") or "실내기"),
+                "unit_type": u_type,
                 "odu": str(u.get("실외기") or "-").strip() or "-",
                 "power": str(u.get("전원") or "OFF"),
                 "mode": str(u.get("운전모드") or "-"),
@@ -2348,7 +2785,10 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "status": st_txt,
                 "is_error": bool(err_code),
                 "error_code": err_code,
-            })
+            }
+            if err_code:
+                u_item["error_guide"] = get_hvac_error_guide(err_code, u_type)
+            units.append(u_item)
 
     # 그룹 집계
     grp_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -2462,6 +2902,18 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "unit_ids": [x["id"] for x in rlist if x.get("id")],
         }
 
+    occupied_rooms, sched_ok = _get_occupied_classroom_rooms(preheat_margin_min=40)
+    idle_on_unit_ids: List[str] = []
+    idle_on_rooms: List[str] = []
+    if sched_ok:
+        for rk in sorted(room_buckets.keys()):
+            if rk in occupied_rooms:
+                continue
+            on_in_room = [x["id"] for x in room_buckets[rk] if x.get("power") == "ON" and not x.get("is_error") and x.get("id")]
+            if on_in_room:
+                idle_on_rooms.append(rk)
+                idle_on_unit_ids.extend(on_in_room)
+
     payload = {
         "ok": True,
         "source": source,
@@ -2478,6 +2930,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "groups": groups,
         "units": units,
         "room_hvac_map": room_hvac_map,
+        "idle_on_unit_ids": idle_on_unit_ids,
+        "idle_on_rooms": idle_on_rooms,
+        "idle_on_count": len(idle_on_unit_ids),
         "recent_commands": recent_cmds,
     }
     with _HVAC_SNAP_LOCK:

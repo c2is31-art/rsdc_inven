@@ -143,6 +143,191 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertTrue(res.get("deduplicated"))
         self.assertEqual(res["command_id"], "CMD-EXISTING-1")
 
+    def test_parking_my_status_exposes_pending_delete_flag(self) -> None:
+        from app import sheets_service
+
+        pk_df = pd.DataFrame([
+            {
+                "슬롯번호": "10",
+                "구분": "강사",
+                "차주명": "테스트강사",
+                "차량번호": "12가3456",
+                "등록일_최근변경일": "2026-12-01",
+                "비고": "",
+                "삭제예정": "Y",
+            }
+        ])
+        req_df = pd.DataFrame(columns=sheets_service.PARKING_REQUEST_COLUMNS)
+
+        def fake_read(title: str, cols: list) -> pd.DataFrame:
+            return pk_df if title == sheets_service.SHEET_PARKING_MASTER else req_df
+
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "read_ws_df", side_effect=fake_read),
+        ):
+            r = self.client.get("/api/parking/my-status?name=테스트강사&token=test")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(len(body["registered"]), 1)
+        self.assertEqual(body["registered"][0]["삭제예정"], "Y")
+
+    def test_schedule_special_parking_status_and_plate_guards(self) -> None:
+        from app import sheets_service
+
+        sample_rows = [
+            {
+                "날짜": "1/2(토)",
+                "시간대구분": "오전",
+                "층": "2층",
+                "강의실": "201호",
+                "강의실_표준": "201호",
+                "과목": "영어",
+                "선생님": "정규보유T",
+                "수업시간": "09:00-12:30",
+                "비고": "",
+            },
+            {
+                "날짜": "1/2(토)",
+                "시간대구분": "오후",
+                "층": "6층",
+                "강의실": "601호",
+                "강의실_표준": "601호",
+                "과목": "영어",
+                "선생님": "정규보유T",
+                "수업시간": "13:30-17:00",
+                "비고": "고2 특강",
+            },
+            {
+                "날짜": "1/2(토)",
+                "시간대구분": "저녁",
+                "층": "7층",
+                "강의실": "701호",
+                "강의실_표준": "701호",
+                "과목": "수학",
+                "선생님": "순수특강T",
+                "수업시간": "18:00-21:30",
+                "비고": "고1 특강",
+            },
+        ]
+        pk_df = pd.DataFrame([
+            {"슬롯번호": "1", "구분": "강사", "차주명": "정규보유T", "차량번호": "11가1111", "등록일_최근변경일": "", "비고": "", "삭제예정": ""}
+        ])
+        sp_df = pd.DataFrame(columns=sheets_service.SPEC_TEACHER_COLUMNS)
+        log_df = pd.DataFrame(columns=sheets_service.SPEC_LOG_COLUMNS)
+
+        def fake_read(title: str, cols: list) -> pd.DataFrame:
+            if title == sheets_service.SHEET_PARKING_MASTER:
+                return pk_df
+            if title == sheets_service.SHEET_SPEC_TEACHERS:
+                return sp_df
+            if title == sheets_service.SHEET_SPEC_LOGS:
+                return log_df
+            return pd.DataFrame(columns=cols)
+
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "load_signage_schedule_rows", return_value=(sample_rows, "test", "2027-01-02")),
+            patch.object(sheets_service, "read_ws_df", side_effect=fake_read),
+            patch.object(sheets_service, "get_hvac_mobile_snapshot", return_value={"room_hvac_map": {}}),
+        ):
+            r_sched = self.client.get("/api/schedule/today?target_date=2027-01-02&token=test")
+            self.assertEqual(r_sched.status_code, 200)
+            sbody = r_sched.json()
+            self.assertEqual(sbody["special_parking_summary"]["target_teachers"], 1)
+            self.assertEqual(sbody["special_parking_summary"]["no_plate"], 1)
+            classes = sbody["classes"]
+            self.assertEqual(classes[1]["parking_info"]["eligibility"], "regular_parked")
+            self.assertFalse(classes[1]["parking_info"]["can_register"])
+            self.assertEqual(classes[2]["parking_info"]["eligibility"], "pure_special")
+            self.assertEqual(classes[2]["parking_info"]["status"], "no_plate")
+
+            r_block = self.client.post(
+                "/api/parking/special-teacher/plate",
+                headers={"X-RSDC-Auth": "tok"},
+                json={"teacher_name": "정규보유T", "plate": "22나2222", "actor": "송재륭"},
+            )
+            self.assertEqual(r_block.status_code, 400)
+
+            with patch.object(sheets_service, "overwrite_ws_df", return_value=(True, "ok")) as mock_ow:
+                r_ok = self.client.post(
+                    "/api/parking/special-teacher/plate",
+                    headers={"X-RSDC-Auth": "tok"},
+                    json={"teacher_name": "순수특강T", "plate": "33다3333", "subject": "수학", "actor": "송재륭"},
+                )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.json()["last4"], "3333")
+            mock_ow.assert_called_once()
+
+    def test_signage_portraits_merges_gsheet_rows(self) -> None:
+        from app import sheets_service
+
+        mock_df = pd.DataFrame([
+            {
+                "강사명": "신규테스트강사",
+                "is_group": "N",
+                "data_uri": "data:image/webp;base64,UklGRh4AAABXRUJQ",
+                "수정일시": "2026-12-20 20:00:00",
+            }
+        ])
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "read_ws_df", return_value=mock_df),
+        ):
+            r = self.client.get("/api/signage/portraits?refresh=true&token=test")
+        self.assertEqual(r.status_code, 200)
+        p_body = r.json()
+        self.assertIn("신규테스트강사", p_body.get("portraits", {}))
+
+    def test_hvac_snapshot_idle_classroom_ids_and_error_guide(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-19 08:35:00",
+                "주소_ID": "2F-1",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "201호",
+                "기기명": "201-1",
+                "기기유형": "실내기",
+                "실외기": "odu[00]",
+                "전원": "ON",
+                "운전모드": "냉방",
+                "현재온도(°C)": "24.0",
+                "설정온도(°C)": "22.0",
+                "풍량": "강",
+                "잠금": "",
+                "상태": "🟢 정상",
+            },
+            {
+                "갱신일시": "2026-12-19 08:35:00",
+                "주소_ID": "2F-2",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "202호",
+                "기기명": "202-1",
+                "기기유형": "실내기",
+                "실외기": "odu[00]",
+                "전원": "ON",
+                "운전모드": "냉방",
+                "현재온도(°C)": "25.0",
+                "설정온도(°C)": "22.0",
+                "풍량": "강",
+                "잠금": "",
+                "상태": "🚨 오류(CH05)",
+            },
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=({"202호"}, True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+        self.assertEqual(snap["idle_on_unit_ids"], ["2F-1"])
+        self.assertEqual(snap["idle_on_rooms"], ["201호"])
+        err_u = [u for u in snap["units"] if u["id"] == "2F-2"][0]
+        self.assertEqual(err_u["error_guide"]["code"], "CH05")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

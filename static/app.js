@@ -1551,6 +1551,17 @@
     if (summaryEl) {
       summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건)`;
     }
+    const parkBanner = $("scheduleParkingBanner");
+    if (parkBanner) {
+      const sp = data.special_parking_summary || {};
+      if (Number(sp.target_teachers || 0) > 0) {
+        parkBanner.innerHTML = `🚘 <b>순수 특강 자동무한주차</b> (정규겸임 제외): 대상 <b>${sp.target_teachers}명</b> · 등록완료 <b style="color:#166534;">${sp.registered || 0}</b> · 입차대기 <b>${sp.waiting || 0}</b> · 번호미입력 <b style="color:#B45309;">${sp.no_plate || 0}</b>`;
+        parkBanner.classList.remove("hidden");
+      } else {
+        parkBanner.classList.add("hidden");
+        parkBanner.textContent = "";
+      }
+    }
 
     if (!list.length) {
       box.innerHTML = `<div class="card" style="text-align:center;padding:22px;color:#64748B;">해당 날짜 · 조건에 배정된 수업이 없습니다.</div>`;
@@ -1589,6 +1600,22 @@
               <div style="font-size:12.5px;color:#334155;margin-top:3px;">
                 🕒 <b>${esc(c.수업시간 || "시간 미지정")}</b>${c.비고 ? ` &nbsp;│&nbsp; <span style="color:#B45309;font-weight:700;">${esc(c.비고)}</span>` : ""}
               </div>
+              ${(() => {
+                const pk = c.parking_info;
+                if (!pk) return "";
+                let bg = "#F8FAFC", bd = "#E2E8F0", fg = "#475569", icon = "🅿️";
+                if (pk.status === "registered") { bg = "#F0FDF4"; bd = "#BBF7D0"; fg = "#166534"; icon = "✅"; }
+                else if (pk.status === "waiting") { bg = "#EFF6FF"; bd = "#BFDBFE"; fg = "#1D4ED8"; icon = "⏳"; }
+                else if (pk.status === "no_plate") { bg = "#FFFBEB"; bd = "#FDE68A"; fg = "#92400E"; icon = "⚠️"; }
+                else if (pk.status === "regular_unregistered") { bg = "#FFF7ED"; bd = "#FED7AA"; fg = "#9A3412"; icon = "🅿️"; }
+                const btnHtml = pk.can_register
+                  ? `<button type="button" class="hvac-mini-btn sched-plate-btn" style="min-height:26px;padding:0 8px;font-size:11px;flex-shrink:0;" data-teacher="${esc(c.선생님 || "")}" data-subject="${esc(c.과목 || "")}" data-tag="${esc(c.비고 || "특강")}">${pk.status === "no_plate" ? "✏️ 번호입력" : "✏️ 변경"}</button>`
+                  : "";
+                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;padding:5px 7px;border-radius:2px;background:${bg};border:1px solid ${bd};color:${fg};font-size:11.5px;font-weight:700;">
+                  <span>${icon} ${esc(pk.label || "")}</span>
+                  ${btnHtml}
+                </div>`;
+              })()}
               ${
                 c.hvac_info
                   ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;padding-top:6px;border-top:1px dashed #E2E8F0;font-size:11.5px;">
@@ -1611,6 +1638,41 @@
           const ids = JSON.parse(btn.dataset.ids || "[]");
           if (!confirm(`[${room}] 에어컨 ${ids.length}대 전원을 ${act} 할까요?`)) return;
           submitHvacControl(ids, `${room} 수업준비 ${act}`, { power: act });
+        });
+      });
+
+      box.querySelectorAll(".sched-plate-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const tName = (btn.dataset.teacher || "").trim();
+          const subj = (btn.dataset.subject || "").trim();
+          const spTag = (btn.dataset.tag || "특강").trim();
+          const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
+          if (!isValidRealName(actor)) {
+            openAuthModal(true);
+            showToast("⚠️ 차량번호 등록 전 작업자 실명을 먼저 등록해 주세요.");
+            return;
+          }
+          const inputPlate = prompt(`[특강 자동무한주차] ${tName} 강사 차량번호를 입력하세요.\n(예: 12가3456 · 공백 없이)`, "");
+          if (inputPlate === null) return;
+          const cleanPlate = inputPlate.replace(/\s+/g, "").trim();
+          if (!cleanPlate) return;
+          try {
+            const resp = await apiFetch("/api/parking/special-teacher/plate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                teacher_name: tName,
+                plate: cleanPlate,
+                subject: subj,
+                special_tag: spTag,
+                actor,
+              }),
+            });
+            showToast(`✅ ${resp.message || "차량번호 등록 완료"}`);
+            await loadTodaySchedule(true);
+          } catch (err) {
+            alert(`❌ 등록 불가: ${err.message}`);
+          }
         });
       });
     }
@@ -1870,6 +1932,16 @@
     }
 
     const oduSel = $("hvacOduFilter");
+    const idleBtn = $("btnHvacIdleOff");
+    if (idleBtn) {
+      const idleIds = Array.isArray(data.idle_on_unit_ids) ? data.idle_on_unit_ids : [];
+      if (idleIds.length > 0) {
+        idleBtn.classList.remove("hidden");
+        idleBtn.textContent = `🪑 공실 OFF(${idleIds.length})`;
+      } else {
+        idleBtn.classList.add("hidden");
+      }
+    }
     if (oduSel) {
       const oduList = (data.odus && data.odus.length) ? data.odus : Array.from(new Set(allUnits.map((u) => u.odu).filter((x) => x && x !== "-"))).sort();
       if (state.hvacOduFilter !== "전체" && !oduList.includes(state.hvacOduFilter)) state.hvacOduFilter = "전체";
@@ -2165,15 +2237,38 @@
       $("hvacUnitModalMeta").textContent = `${u.floor} · ${u.group} · 현재 ${u.power} · ${u.mode || "-"} · ${u.fan || "-"} · 실내 ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)`;
     }
     const errBanner = $("hvacUnitErrorBanner");
+    const modalFaultBtn = $("btnHvacModalFault");
     if (errBanner) {
       const mErr = String(u.status || "").match(/오류\(([^)]+)\)/);
       const errCodeModal = u.error_code ? String(u.error_code).trim() : (mErr ? mErr[1].trim() : (String(u.status || "").includes("오류") ? "오류" : ""));
       if (errCodeModal) {
-        errBanner.textContent = `🚨 현재 기기 에러코드 감지: ${errCodeModal} — 제어 전 원내 시설·중앙제어 상태를 확인하세요.`;
+        const g = u.error_guide || null;
+        if (g && g.title) {
+          errBanner.innerHTML =
+            `<div style="font-weight:800;margin-bottom:3px;">🚨 [${esc(g.code || errCodeModal)}] ${esc(g.title)}</div>` +
+            `<div style="font-size:11px;line-height:1.4;font-weight:500;">` +
+            `• <b>원인:</b> ${esc(g.cause || "-")}<br/>` +
+            `• <b>1차 점검:</b> ${esc(g.first_check || "-")}<br/>` +
+            `• <b>조치 권고:</b> ${esc(g.triage || "-")} (${esc(g.urgency || "P1")})` +
+            `</div>`;
+        } else {
+          errBanner.textContent = `🚨 현재 기기 에러코드 감지: ${errCodeModal} — 제어 전 원내 시설·중앙제어 상태를 확인하세요.`;
+        }
         errBanner.classList.remove("hidden");
+        if (modalFaultBtn) {
+          modalFaultBtn.classList.remove("hidden");
+          modalFaultBtn.onclick = () => {
+            $("hvacUnitModal")?.classList.add("hidden");
+            prefillHvacFaultTicket(u.id, errCodeModal);
+          };
+        }
       } else {
         errBanner.textContent = "";
         errBanner.classList.add("hidden");
+        if (modalFaultBtn) {
+          modalFaultBtn.classList.add("hidden");
+          modalFaultBtn.onclick = null;
+        }
       }
     }
 
@@ -2516,7 +2611,13 @@
       const regs = res.registered || [];
       const reqs = res.requests || [];
       const regHtml = regs.length
-        ? regs.map((r) => `<div>✅ 현재 등록: <b>슬롯 ${esc(r.슬롯번호)}</b> · <code>${esc(r.차량번호)}</code> (${esc(r.구분)})</div>`).join("")
+        ? regs.map((r) => {
+          const isDel = String(r.삭제예정 || "").trim().toUpperCase() === "Y";
+          const delBadge = isDel
+            ? ` <span style="display:inline-block;padding:1px 5px;border-radius:2px;background:#FEE2E2;color:#B91C1C;font-size:10.5px;font-weight:800;">🗑️ 삭제예정</span>`
+            : "";
+          return `<div>✅ 현재 등록: <b>슬롯 ${esc(r.슬롯번호)}</b> · <code>${esc(r.차량번호)}</code> (${esc(r.구분)})${delBadge}</div>`;
+        }).join("")
         : `<div>ℹ️ <b>${esc(uName)}</b>님 명의로 등록된 정기주차 슬롯이 아직 없습니다.</div>`;
       const reqHtml = reqs.length
         ? `<div style="margin-top:4px;color:#475569;">최근 요청: ${esc(reqs[0].변경유형)} · ${esc(reqs[0].신규차량번호)} (${esc(reqs[0].처리상태)})</div>`
@@ -2767,6 +2868,20 @@
     if ($("hvacUnitModeSel")) $("hvacUnitModeSel").addEventListener("change", updateHvacModalConflictWarning);
     if ($("hvacUnitPowerSel")) $("hvacUnitPowerSel").addEventListener("change", updateHvacModalConflictWarning);
     if ($("btnHvacUnitApply")) $("btnHvacUnitApply").addEventListener("click", submitHvacUnitModal);
+    if ($("btnHvacIdleOff")) {
+      $("btnHvacIdleOff").addEventListener("click", async () => {
+        const d = state.hvacData || {};
+        const idleIds = Array.isArray(d.idle_on_unit_ids) ? d.idle_on_unit_ids : [];
+        const idleRooms = Array.isArray(d.idle_on_rooms) ? d.idle_on_rooms : [];
+        if (!idleIds.length) {
+          showToast("ℹ️ 현재 수업 외 공실에 가동중인 에어컨이 없습니다.");
+          return;
+        }
+        const roomTxt = idleRooms.length ? idleRooms.join(", ") : `${idleIds.length}대`;
+        if (!confirm(`🪑 현재 수업(또는 시작 40분 전 예냉)이 없는 공실 강의실 [${roomTxt}]의 가동 중 실내기 ${idleIds.length}대를 일괄 OFF 할까요?`)) return;
+        await submitHvacControl(idleIds, `공실 강의실(${roomTxt}) 일괄 OFF`, { power: "OFF" });
+      });
+    }
     if ($("btnHvacAllOff")) {
       $("btnHvacAllOff").addEventListener("click", async () => {
         const curOn = Number((state.hvacData && state.hvacData.running) || 0);
