@@ -1555,7 +1555,7 @@
     if (parkBanner) {
       const sp = data.special_parking_summary || {};
       if (Number(sp.target_teachers || 0) > 0) {
-        parkBanner.innerHTML = `🚘 <b>순수 특강 자동무한주차</b> (정규겸임 제외): 대상 <b>${sp.target_teachers}명</b> · 등록완료 <b style="color:#166534;">${sp.registered || 0}</b> · 입차대기 <b>${sp.waiting || 0}</b> · 번호미입력 <b style="color:#B45309;">${sp.no_plate || 0}</b>`;
+        parkBanner.innerHTML = `🚘 <b>수업일 자동 무한할인권</b> (특강·슬롯대기 정규): 대상 <b>${sp.target_teachers}명</b> · 등록완료 <b style="color:#166534;">${sp.registered || 0}</b> · 입차대기 <b>${sp.waiting || 0}</b> · 번호미입력 <b style="color:#B45309;">${sp.no_plate || 0}</b>`;
         parkBanner.classList.remove("hidden");
       } else {
         parkBanner.classList.add("hidden");
@@ -1608,8 +1608,9 @@
                 else if (pk.status === "waiting") { bg = "#EFF6FF"; bd = "#BFDBFE"; fg = "#1D4ED8"; icon = "⏳"; }
                 else if (pk.status === "no_plate") { bg = "#FFFBEB"; bd = "#FDE68A"; fg = "#92400E"; icon = "⚠️"; }
                 else if (pk.status === "regular_unregistered") { bg = "#FFF7ED"; bd = "#FED7AA"; fg = "#9A3412"; icon = "🅿️"; }
+                const needsInput = pk.status === "no_plate" || pk.status === "regular_unregistered";
                 const btnHtml = pk.can_register
-                  ? `<button type="button" class="hvac-mini-btn sched-plate-btn" style="min-height:26px;padding:0 8px;font-size:11px;flex-shrink:0;" data-teacher="${esc(c.선생님 || "")}" data-subject="${esc(c.과목 || "")}" data-tag="${esc(c.비고 || "특강")}">${pk.status === "no_plate" ? "✏️ 번호입력" : "✏️ 변경"}</button>`
+                  ? `<button type="button" class="hvac-mini-btn sched-plate-btn" style="min-height:26px;padding:0 8px;font-size:11px;flex-shrink:0;" data-teacher="${esc(c.선생님 || "")}" data-subject="${esc(c.과목 || "")}" data-tag="${esc(c.비고 || "")}">${needsInput ? "✏️ 무한할인 입력" : "✏️ 변경"}</button>`
                   : "";
                 return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;padding:5px 7px;border-radius:2px;background:${bg};border:1px solid ${bd};color:${fg};font-size:11.5px;font-weight:700;">
                   <span>${icon} ${esc(pk.label || "")}</span>
@@ -1652,7 +1653,7 @@
             showToast("⚠️ 차량번호 등록 전 작업자 실명을 먼저 등록해 주세요.");
             return;
           }
-          const inputPlate = prompt(`[특강 자동무한주차] ${tName} 강사 차량번호를 입력하세요.\n(예: 12가3456 · 공백 없이)`, "");
+          const inputPlate = prompt(`[수업일 자동 무한할인권] ${tName} 강사 차량번호를 입력하세요.\n(특강 · 슬롯부족 정규강사 지원 | 예: 12가3456 · 공백 없이)`, "");
           if (inputPlate === null) return;
           const cleanPlate = inputPlate.replace(/\s+/g, "").trim();
           if (!cleanPlate) return;

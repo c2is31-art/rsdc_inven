@@ -2253,8 +2253,9 @@ def register_special_teacher_plate(
     actor_name: str = "QuickCheck",
 ) -> Tuple[bool, str, Dict[str, Any]]:
     """
-    순수 특강 강사의 차량번호를 `특강강사_차량마스터`에 등록·갱신합니다.
-    정기주차(69대) 보유 강사 또는 정규단과 병행 강사는 중복 방지 차원에서 차단합니다.
+    순수 특강 강사 또는 정기주차 슬롯 부족으로 대기 중인 미등록 정규강사의 차량번호를
+    `특강강사_차량마스터`에 등록·갱신합니다.
+    이미 정기주차(69대)에 등록된 강사는 중복 발급 방지를 위해 차단합니다.
     """
     clean_t = re.sub(r"\s+", " ", str(teacher_name or "").strip())
     norm_p = _norm_plate(plate)
@@ -2270,15 +2271,20 @@ def register_special_teacher_plate(
     if reg_hit:
         return (
             False,
-            f"'{clean_t}' 강사는 정기주차(슬롯 {reg_hit.get('슬롯번호', '-')}) 등록 강사이므로 특강 자동할인 대상이 아닙니다.",
+            f"'{clean_t}' 강사는 정기주차(슬롯 {reg_hit.get('슬롯번호', '-')}) 등록 강사이므로 자동 무한할인권 대상이 아닙니다.",
             {},
         )
-    if _teacher_has_regular_class(clean_t, reg_teachers):
-        return (
-            False,
-            f"'{clean_t}' 강사는 정규단과 수업을 진행하므로 건물 정기주차 지급 대상(순수 특강 제외)입니다.",
-            {},
-        )
+    has_reg_cls = _teacher_has_regular_class(clean_t, reg_teachers)
+    inferred_tag = (
+        ("정규+특강(슬롯대기)" if "특강" in str(special_tag or "") else "정규(슬롯대기)")
+        if has_reg_cls
+        else (special_tag.strip() or "특강")
+    )
+    note_tag = (
+        f"QuickCheck 입력({actor_name}) · 슬롯부족 대체무한"
+        if has_reg_cls
+        else f"QuickCheck 입력({actor_name})"
+    )
 
     sp_df = read_ws_df(SHEET_SPEC_TEACHERS, SPEC_TEACHER_COLUMNS)
     rows = sp_df.fillna("").to_dict(orient="records") if (sp_df is not None and not sp_df.empty) else []
@@ -2292,9 +2298,9 @@ def register_special_teacher_plate(
             row["활성여부"] = "Y"
             if subject and not str(row.get("과목") or "").strip():
                 row["과목"] = subject.strip()
-            if special_tag and not str(row.get("특강구분") or "").strip():
-                row["특강구분"] = special_tag.strip()
-            row["비고"] = f"QuickCheck 입력({actor_name})"
+            if not str(row.get("특강구분") or "").strip() or has_reg_cls:
+                row["특강구분"] = inferred_tag
+            row["비고"] = note_tag
             row["수정일시"] = now_s
             updated = True
             break
@@ -2302,11 +2308,11 @@ def register_special_teacher_plate(
         rows.append({
             "강사명": clean_t,
             "과목": subject.strip(),
-            "특강구분": special_tag.strip() or "특강",
+            "특강구분": inferred_tag,
             "차량번호": norm_p,
             "뒷4자리": last4,
             "활성여부": "Y",
-            "비고": f"QuickCheck 신규입력({actor_name})",
+            "비고": note_tag,
             "수정일시": now_s,
         })
 
@@ -2495,50 +2501,55 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
 
     sp_seen_teachers: Dict[str, str] = {}
     for it in matched:
-        if "특강" not in str(it.get("비고") or "").strip() or not _is_valid_instructor_schedule_row(it):
+        if not _is_valid_instructor_schedule_row(it):
             continue
+        is_spec_cls = "특강" in str(it.get("비고") or "").strip()
         t_name = str(it.get("선생님") or "").strip()
         tk = _norm_teacher_key_parking(t_name)
         reg_hit = _match_teacher_in_map(t_name, pk_map)
         if reg_hit:
-            it["parking_info"] = {
-                "eligibility": "regular_parked",
-                "status": "regular",
-                "label": f"정기주차 보유 (슬롯 {reg_hit.get('슬롯번호', '-')})",
-                "can_register": False,
-            }
-            continue
-        if _teacher_has_regular_class(t_name, reg_teachers):
-            it["parking_info"] = {
-                "eligibility": "regular_unregistered",
-                "status": "regular_unregistered",
-                "label": "정규겸임 · 정기주차 지급대상",
-                "can_register": False,
-            }
+            if is_spec_cls:
+                it["parking_info"] = {
+                    "eligibility": "regular_parked",
+                    "status": "regular",
+                    "label": f"정기주차 보유 (슬롯 {reg_hit.get('슬롯번호', '-')})",
+                    "can_register": False,
+                }
             continue
 
+        is_reg_cls = _teacher_has_regular_class(t_name, reg_teachers)
+        elig_type = "regular_unregistered" if is_reg_cls else "pure_special"
+        prefix_lbl = "정규(슬롯대기) · " if is_reg_cls else ""
         sp_rec = _match_teacher_in_map(t_name, sp_lookup)
         plate_val = str((sp_rec or {}).get("차량번호") or "").strip()
         if plate_val:
             masked_p = mask_plate_number(plate_val)
             if tk and tk in done_today_keys:
                 it["parking_info"] = {
-                    "eligibility": "pure_special",
+                    "eligibility": elig_type,
                     "status": "registered",
-                    "label": f"무한주차 등록완료 ({masked_p})",
+                    "label": f"{prefix_lbl}무한주차 등록완료 ({masked_p})",
                     "masked_plate": masked_p,
                     "can_register": True,
                 }
-                sp_seen_teachers[tk] = "registered"
+                sp_seen_teachers[tk or t_name] = "registered"
             else:
                 it["parking_info"] = {
-                    "eligibility": "pure_special",
+                    "eligibility": elig_type,
                     "status": "waiting",
-                    "label": f"입차대기 · 자동무한 대상 ({masked_p})",
+                    "label": f"{prefix_lbl}입차대기 · 자동무한 대상 ({masked_p})",
                     "masked_plate": masked_p,
                     "can_register": True,
                 }
                 sp_seen_teachers.setdefault(tk or t_name, "waiting")
+        elif is_reg_cls:
+            it["parking_info"] = {
+                "eligibility": "regular_unregistered",
+                "status": "regular_unregistered",
+                "label": "정규(슬롯대기) · 무한할인 미입력",
+                "masked_plate": "",
+                "can_register": True,
+            }
         else:
             it["parking_info"] = {
                 "eligibility": "pure_special",

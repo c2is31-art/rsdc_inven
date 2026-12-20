@@ -200,6 +200,17 @@ class QuickCheckRegressionTests(unittest.TestCase):
             },
             {
                 "날짜": "1/2(토)",
+                "시간대구분": "오후",
+                "층": "6층",
+                "강의실": "602호",
+                "강의실_표준": "602호",
+                "과목": "국어",
+                "선생님": "미등록정규T",
+                "수업시간": "14:00-17:30",
+                "비고": "",
+            },
+            {
+                "날짜": "1/2(토)",
                 "시간대구분": "저녁",
                 "층": "7층",
                 "강의실": "701호",
@@ -239,8 +250,10 @@ class QuickCheckRegressionTests(unittest.TestCase):
             classes = sbody["classes"]
             self.assertEqual(classes[1]["parking_info"]["eligibility"], "regular_parked")
             self.assertFalse(classes[1]["parking_info"]["can_register"])
-            self.assertEqual(classes[2]["parking_info"]["eligibility"], "pure_special")
-            self.assertEqual(classes[2]["parking_info"]["status"], "no_plate")
+            self.assertEqual(classes[2]["parking_info"]["eligibility"], "regular_unregistered")
+            self.assertTrue(classes[2]["parking_info"]["can_register"])
+            self.assertEqual(classes[3]["parking_info"]["eligibility"], "pure_special")
+            self.assertEqual(classes[3]["parking_info"]["status"], "no_plate")
 
             r_block = self.client.post(
                 "/api/parking/special-teacher/plate",
@@ -250,14 +263,21 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertEqual(r_block.status_code, 400)
 
             with patch.object(sheets_service, "overwrite_ws_df", return_value=(True, "ok")) as mock_ow:
+                r_reg_fb = self.client.post(
+                    "/api/parking/special-teacher/plate",
+                    headers={"X-RSDC-Auth": "tok"},
+                    json={"teacher_name": "미등록정규T", "plate": "44라4444", "subject": "국어", "actor": "송재륭"},
+                )
                 r_ok = self.client.post(
                     "/api/parking/special-teacher/plate",
                     headers={"X-RSDC-Auth": "tok"},
                     json={"teacher_name": "순수특강T", "plate": "33다3333", "subject": "수학", "actor": "송재륭"},
                 )
+            self.assertEqual(r_reg_fb.status_code, 200)
+            self.assertEqual(r_reg_fb.json()["last4"], "4444")
             self.assertEqual(r_ok.status_code, 200)
             self.assertEqual(r_ok.json()["last4"], "3333")
-            mock_ow.assert_called_once()
+            self.assertEqual(mock_ow.call_count, 2)
 
     def test_signage_portraits_merges_gsheet_rows(self) -> None:
         from app import sheets_service
