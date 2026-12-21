@@ -348,6 +348,76 @@ class QuickCheckRegressionTests(unittest.TestCase):
         err_u = [u for u in snap["units"] if u["id"] == "2F-2"][0]
         self.assertEqual(err_u["error_guide"]["code"], "CH05")
 
+    def test_teacher_setup_guide_aliases_subject_and_checklist_endpoint(self) -> None:
+        from app import sheets_service
+        import tempfile
+
+        bundle = sheets_service._load_bundled_setup_notes()
+        self.assertGreaterEqual(len(bundle.get("records", [])), 75)
+
+        # 1) 과목 구분 검증: 최인호 국어 vs 논술
+        g_kor = sheets_service.build_teacher_setup_guide("최인호", "국어", bundle)
+        self.assertIn("마이크 볼륨", g_kor["raw_note"])
+        g_essay = sheets_service.build_teacher_setup_guide("최인호", "인문논술", bundle)
+        self.assertIn("빔/노트북 세팅", g_essay["raw_note"])
+
+        # 2) 별칭 및 팀강의 병합 검증: 현돌(임수민) / 이현호 / 이기상·어준규
+        g_hd = sheets_service.build_teacher_setup_guide("현돌(임수민)", "통합사회", bundle)
+        self.assertTrue(g_hd["matched"])
+        self.assertIn("지우개 5개", g_hd["raw_note"])
+        g_ih = sheets_service.build_teacher_setup_guide("이현호", "국어", bundle)
+        self.assertTrue(g_ih["matched"])
+        self.assertFalse(g_ih["has_special"])  # '-' -> 기본 세팅만
+        g_team = sheets_service.build_teacher_setup_guide("이기상·어준규", "통합사회", bundle)
+        self.assertIn("[이기상]", g_team["raw_note"])
+        self.assertIn("[어준규]", g_team["raw_note"])
+        self.assertTrue(g_team["needs_hvac_ac"])
+
+        # 3) 기본 품목 자동 제외/유지 규칙 검증: 김기현(빔·노트북X & 개인분필) vs 윤지영(개인노트북)
+        g_kkh = sheets_service.build_teacher_setup_guide("김기현", "수학", bundle)
+        excl_kkh = {x["id"] for x in g_kkh["base_items"] if x["excluded"]}
+        self.assertEqual(excl_kkh, {"base_beam", "base_chalk"})
+        g_yjy = sheets_service.build_teacher_setup_guide("윤지영", "국어", bundle)
+        excl_yjy = {x["id"] for x in g_yjy["base_items"] if x["excluded"]}
+        self.assertEqual(excl_yjy, {"base_chalk"})  # 개인노트북은 빔/리모컨 등 나머지 세팅 유지
+
+        # 4) 세팅 완료 저장 API 및 일일 시간표 연동 검증 (임시 로컬 JSON 격리)
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_logs = Path(tmpd) / "class_setup_logs.json"
+            with (
+                patch.dict(
+                    sheets_service.LOCAL_FILE_MAP,
+                    {sheets_service.SHEET_CLASS_SETUP_LOGS: tmp_logs},
+                ),
+                patch.object(sheets_service, "get_google_bundle", return_value=None),
+                patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            ):
+                resp = self.client.post(
+                    "/api/schedule/setup-complete",
+                    headers={"X-RSDC-Auth": "test"},
+                    json={
+                        "target_date": "2027-01-03",
+                        "time_slot": "오전",
+                        "class_time": "09:00-12:30",
+                        "room": "601호",
+                        "teacher_name": "현돌(임수민)",
+                        "subject": "통합사회",
+                        "actor": "홍길동",
+                        "completed": True,
+                        "checked_items": ["base_beam", "sp_0"],
+                        "memo": "세팅 이상무",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                st_out = resp.json().get("setup_status", {})
+                self.assertTrue(st_out.get("completed"))
+                self.assertEqual(st_out.get("actor"), "홍길동")
+
+                s_map = sheets_service.load_class_setup_status_map("2027-01-03")
+                sid = sheets_service._make_class_setup_id("2027-01-03", "601호", "09:00-12:30", "현돌(임수민)")
+                self.assertIn(sid, s_map)
+                self.assertTrue(s_map[sid]["completed"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

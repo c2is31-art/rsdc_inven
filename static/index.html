@@ -9,7 +9,7 @@
   <title>러셀대치 퀵체크</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=5.0.10" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.0.11" />
 </head>
 <body>
   <header class="app-header">
@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.10 · 2026-12-20 23:05 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.11 · 2026-12-21 11:05 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -239,6 +239,7 @@
         <div id="scheduleFloorChips" class="floor-chips" style="margin-top:6px;"></div>
         <div id="scheduleSummaryBar" style="margin-top:8px;font-size:12px;font-weight:700;color:#1E3A8A;"></div>
         <div id="scheduleParkingBanner" class="hidden" style="margin-top:6px;padding:6px 8px;border-radius:2px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:11.5px;color:#1E3A8A;line-height:1.4;"></div>
+        <div id="scheduleSetupBanner" class="hidden sched-setup-banner"></div>
       </div>
 
       <div id="scheduleListContainer"></div>
@@ -443,6 +444,35 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5.0.10"></script>
+  <!-- 조교 강사별 수업세팅 체크리스트 모달 -->
+  <div id="classSetupModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="classSetupModalTitle">
+    <div class="modal-card" style="max-width:460px;max-height:86vh;overflow-y:auto;">
+      <div class="modal-head">
+        <div>
+          <h3 id="classSetupModalTitle" style="margin:0;font-size:15px;">🧰 조교 수업세팅 체크리스트</h3>
+          <div id="classSetupModalMeta" class="muted" style="font-size:11.5px;margin-top:2px;"></div>
+        </div>
+        <button type="button" id="btnSetupModalClose" class="hvac-mini-btn" style="min-height:28px;padding:0 10px;">닫기</button>
+      </div>
+      <div id="setupBaseRuleBox" class="setup-rule-box"></div>
+      <div id="setupQuickHvacWrap" class="hidden" style="margin-bottom:8px;">
+        <button type="button" id="btnSetupQuickHvacOn" class="hvac-mini-btn on" style="width:100%;min-height:36px;">❄️ 이 강의실 에어컨 예냉 ON (특이사항 반영)</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 6px;">
+        <span style="font-size:12px;font-weight:800;color:#0F172A;">📋 세팅 품목 · 특이사항 확인</span>
+        <button type="button" id="btnSetupCheckAll" class="hvac-mini-btn" style="min-height:28px;padding:0 9px;font-size:11px;">☑ 전부 체크</button>
+      </div>
+      <div id="setupChecklistBody" class="setup-checklist-body"></div>
+      <label class="field-label" for="setupMemoInput" style="margin-top:8px;">조교 인계 · 특이메모 (선택)</label>
+      <input id="setupMemoInput" type="text" class="text-input" placeholder="예: 레노버 1번 설치 · 마이크 배터리 교체 완료" />
+      <div id="setupStatusNote" style="font-size:11.5px;color:#059669;font-weight:700;margin-top:6px;"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <button type="button" id="btnSetupUndo" class="btn-secondary hidden" style="flex:0 0 auto;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;padding:0 12px;">↩️ 완료취소</button>
+        <button type="button" id="btnSetupSaveDone" class="btn-primary" style="flex:1;">✅ 수업세팅 완료 저장</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=5.0.11"></script>
 </body>
 </html>

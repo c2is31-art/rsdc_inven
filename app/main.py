@@ -64,6 +64,7 @@ from app.sheets_service import (
     read_ws_df,
     record_visitor_parking_log,
     register_special_teacher_plate,
+    save_class_setup_status,
     save_uploaded_photo,
     search_master_stock_matches,
     send_dooray_message,
@@ -76,11 +77,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.10"
-APP_UPDATED_AT = "2026-12-20 23:05 KST"
+APP_VERSION = "v5.0.11"
+APP_UPDATED_AT = "2026-12-21 11:05 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.10")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.11")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -186,6 +187,19 @@ class SpecialTeacherPlateRequest(BaseModel):
     subject: str = ""
     special_tag: str = "특강"
     actor: str = ""
+
+
+class ClassSetupCompleteRequest(BaseModel):
+    target_date: str
+    time_slot: str = ""
+    class_time: str = ""
+    room: str
+    teacher_name: str
+    subject: str = ""
+    actor: str = ""
+    completed: bool = True
+    checked_items: List[str] = Field(default_factory=list)
+    memo: str = ""
 
 
 GENERIC_PLACEHOLDER_NAMES = {
@@ -381,6 +395,31 @@ def get_today_schedule(
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="당일 수업·강의실 조회는 직원·조교 인증이 필요합니다.")
     return get_daily_classroom_schedule(target_date_str=target_date, force_refresh=bool(refresh))
+
+
+@app.post("/api/schedule/setup-complete")
+def post_schedule_setup_complete(req: ClassSetupCompleteRequest, request: Request):
+    """직원·조교 전용: 강사별 수업세팅 체크리스트 완료/취소 상태를 Google Sheets에 저장합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="수업세팅 기록 저장은 직원·조교 인증이 필요합니다.")
+    actor_nm = _require_real_name(req.actor or "현장조교", "작업자 실명")
+    ok_s, msg_s, st_info = save_class_setup_status(
+        target_date=req.target_date,
+        time_slot=req.time_slot,
+        class_time=req.class_time,
+        room=req.room,
+        teacher_name=req.teacher_name,
+        subject=req.subject,
+        actor=actor_nm,
+        completed=bool(req.completed),
+        checked_items=req.checked_items,
+        memo=req.memo,
+    )
+    if not ok_s:
+        raise HTTPException(status_code=400, detail=msg_s)
+    act_lbl = "세팅 완료" if st_info.get("completed") else "세팅 완료 취소"
+    return {"ok": True, "message": f"[{req.room} · {req.teacher_name}] {act_lbl} 저장됨 ({msg_s})", "setup_status": st_info}
 
 
 @app.get("/api/signage/portraits")

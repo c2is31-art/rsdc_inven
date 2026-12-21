@@ -50,6 +50,8 @@
     scheduleData: null,
     scheduleSlotFilter: "전체",
     scheduleFloorFilter: "전체",
+    scheduleSetupOnlyPending: false,
+    setupModalClass: null,
     scheduleLoaded: false,
     hvacLoaded: false,
     hvacLoadedAt: 0,
@@ -1541,8 +1543,14 @@
     const list = (data.classes || []).filter((c) => {
       if (state.scheduleSlotFilter !== "전체" && c.시간대구분 !== state.scheduleSlotFilter) return false;
       if (state.scheduleFloorFilter !== "전체" && c.층 !== state.scheduleFloorFilter) return false;
+      if (state.scheduleSetupOnlyPending) {
+        const isCanceled = String(c.비고 || "").includes("휴강");
+        const isDone = Boolean(c.setup_status && c.setup_status.completed);
+        if (!c.setup_guide || isCanceled || isDone) return false;
+      }
       if (kw) {
-        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""}`.toLowerCase();
+        const setupNote = (c.setup_guide && c.setup_guide.raw_note) ? c.setup_guide.raw_note : "";
+        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""} ${setupNote}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
@@ -1560,6 +1568,27 @@
       } else {
         parkBanner.classList.add("hidden");
         parkBanner.textContent = "";
+      }
+    }
+    const setupBanner = $("scheduleSetupBanner");
+    if (setupBanner) {
+      const ssSum = data.setup_summary || {};
+      if (Number(ssSum.total || 0) > 0) {
+        setupBanner.innerHTML = `
+          <span>🧰 <b>조교 수업세팅</b>: 완료 <b style="color:#166534;">${ssSum.completed || 0}</b> / ${ssSum.total}건 · 미세팅 <b style="color:#B45309;">${ssSum.pending || 0}건</b> (특이사항 ${ssSum.special_count || 0}건)</span>
+          <button type="button" id="btnToggleSetupPending" class="hvac-mini-btn ${state.scheduleSetupOnlyPending ? "on" : ""}" style="min-height:26px;padding:0 8px;font-size:11px;">${state.scheduleSetupOnlyPending ? "✅ 미세팅만 보기 ON" : "🔍 미세팅만 보기"}</button>
+        `;
+        setupBanner.classList.remove("hidden");
+        const togBtn = $("btnToggleSetupPending");
+        if (togBtn) {
+          togBtn.addEventListener("click", () => {
+            state.scheduleSetupOnlyPending = !state.scheduleSetupOnlyPending;
+            renderScheduleTab();
+          });
+        }
+      } else {
+        setupBanner.classList.add("hidden");
+        setupBanner.textContent = "";
       }
     }
 
@@ -1600,6 +1629,28 @@
               <div style="font-size:12.5px;color:#334155;margin-top:3px;">
                 🕒 <b>${esc(c.수업시간 || "시간 미지정")}</b>${c.비고 ? ` &nbsp;│&nbsp; <span style="color:#B45309;font-weight:700;">${esc(c.비고)}</span>` : ""}
               </div>
+              ${(() => {
+                const sg = c.setup_guide;
+                if (!sg || isCanceled) return "";
+                const sst = c.setup_status || {};
+                const isDone = Boolean(sst.completed);
+                const pills = (sg.summary_badges || [])
+                  .map((b) => `<span class="setup-pill ${esc(b.tone || "slate")}">${esc(b.text || "")}</span>`)
+                  .join("");
+                const doneMeta = isDone
+                  ? `<span style="font-size:11px;font-weight:800;color:#166534;">✅ 세팅완료 (${esc(sst.actor || "-")} · ${esc(String(sst.completed_at || "").slice(11, 16))})</span>`
+                  : `<span style="font-size:11px;font-weight:800;color:${sg.has_special ? "#92400E" : "#475569"};">🧰 ${sg.has_special ? "세팅 특이사항 확인 필요" : "기본 세팅 진행"}</span>`;
+                return `
+                  <div class="sched-setup-box ${isDone ? "is-done" : (sg.has_special ? "has-special" : "")}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                      ${doneMeta}
+                      <button type="button" class="hvac-mini-btn ${isDone ? "on" : ""} sched-setup-btn" style="min-height:26px;padding:0 9px;font-size:11px;flex-shrink:0;" data-setup-id="${esc(c.setup_id || "")}">${isDone ? "✅ 세팅확인·수정" : "🧰 수업세팅 진행"}</button>
+                    </div>
+                    ${pills ? `<div class="setup-pill-row">${pills}</div>` : ""}
+                    <div style="font-size:11.5px;color:#1E293B;line-height:1.4;white-space:pre-line;">${esc(sg.display_note || "")}</div>
+                    ${sst.memo ? `<div style="font-size:11px;color:#047857;margin-top:3px;">📝 ${esc(sst.memo)}</div>` : ""}
+                  </div>`;
+              })()}
               ${(() => {
                 const pk = c.parking_info;
                 if (!pk) return "";
@@ -1676,6 +1727,14 @@
           }
         });
       });
+
+      box.querySelectorAll(".sched-setup-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sid = (btn.dataset.setupId || "").trim();
+          const clsObj = (data.classes || []).find((x) => String(x.setup_id || "") === sid);
+          if (clsObj) openClassSetupModal(clsObj);
+        });
+      });
     }
 
     if (emptyBody && data.empty_rooms_by_slot) {
@@ -1692,6 +1751,142 @@
           return `<div style="margin-bottom:6px;"><b>${sl}${isNow ? " <span style='color:#166534;font-size:11px;'>(현재 추천 공실)</span>" : ""}:</b> ${chips}</div>`;
         })
         .join("");
+    }
+  }
+
+  function openClassSetupModal(clsObj) {
+    state.setupModalClass = clsObj;
+    const modal = $("classSetupModal");
+    if (!modal || !clsObj) return;
+    const sg = clsObj.setup_guide || {};
+    const sst = clsObj.setup_status || {};
+    const room = clsObj.강의실_표준 || clsObj.강의실 || "-";
+    const tName = clsObj.선생님 || "-";
+    const subj = clsObj.과목 || "단과";
+    const cTime = clsObj.수업시간 || "";
+    if ($("classSetupModalTitle")) {
+      $("classSetupModalTitle").textContent = `🧰 ${room} · ${tName} 수업세팅`;
+    }
+    if ($("classSetupModalMeta")) {
+      $("classSetupModalMeta").textContent = `${state.scheduleData?.target_date_label || ""} ${clsObj.시간대구분 || ""} · ${subj} · ${cTime}`;
+    }
+    const baseRules = (state.scheduleData?.setup_summary?.base_rule_lines) || [
+      "*기본 세팅값 : 빔/노트북 (리모컨+포인터+충전기는 세트), 생수 2병, 지우개, 분필 3세트(흰5/빨3/노3/파3)",
+      "*개인 지참 품목 제외하고 세팅 (단, 개인 노트북은 노트북 외 나머지 전부 세팅 필수)",
+    ];
+    if ($("setupBaseRuleBox")) {
+      $("setupBaseRuleBox").innerHTML = baseRules.map((ln) => esc(ln)).join("<br/>");
+    }
+    const qHvac = $("setupQuickHvacWrap");
+    if (qHvac) {
+      if (sg.needs_hvac_ac && clsObj.hvac_info && (clsObj.hvac_info.unit_ids || []).length) {
+        qHvac.classList.remove("hidden");
+      } else {
+        qHvac.classList.add("hidden");
+      }
+    }
+
+    const prevChecked = new Set(Array.isArray(sst.checked_items) ? sst.checked_items : []);
+    const isDone = Boolean(sst.completed);
+    const body = $("setupChecklistBody");
+    if (body) {
+      const baseHtml = (sg.base_items || []).map((it) => {
+        const isExcl = Boolean(it.excluded);
+        const chkAttr = (isDone && !isExcl && (prevChecked.size === 0 || prevChecked.has(it.id))) ? "checked" : "";
+        return `
+          <label class="setup-check-row ${isExcl ? "is-excluded" : ""}">
+            <input type="checkbox" value="${esc(it.id)}" data-label="${esc(it.label)}" ${isExcl ? "disabled" : ""} ${chkAttr} />
+            <div style="flex:1;font-size:12px;">
+              <div style="font-weight:800;color:${isExcl ? "#64748B" : "#0F172A"};${isExcl ? "text-decoration:line-through;" : ""}">${esc(it.label)}</div>
+              <div style="font-size:11px;color:${isExcl ? "#B91C1C" : "#475569"};font-weight:700;">${isExcl ? "⛔ " : "• "}${esc(it.status_note || "")}</div>
+            </div>
+          </label>`;
+      }).join("");
+
+      const spHtml = (sg.special_items || []).map((it) => {
+        const chkAttr = (isDone && (prevChecked.size === 0 || prevChecked.has(it.id))) ? "checked" : "";
+        return `
+          <label class="setup-check-row is-special">
+            <input type="checkbox" value="${esc(it.id)}" data-label="${esc(it.label)}" ${chkAttr} />
+            <div style="flex:1;font-size:12px;">
+              <div style="font-weight:800;color:#92400E;">★ ${esc(it.label)}</div>
+            </div>
+          </label>`;
+      }).join("");
+
+      body.innerHTML = baseHtml + spHtml;
+    }
+
+    if ($("setupMemoInput")) $("setupMemoInput").value = sst.memo || "";
+    if ($("setupStatusNote")) {
+      $("setupStatusNote").textContent = isDone
+        ? `✅ 완료 기록: ${sst.actor || "-"} (${sst.completed_at || ""})`
+        : "";
+    }
+    if ($("btnSetupUndo")) {
+      $("btnSetupUndo").classList.toggle("hidden", !isDone);
+    }
+    modal.classList.remove("hidden");
+  }
+
+  async function submitClassSetupModal(completed) {
+    const clsObj = state.setupModalClass;
+    if (!clsObj) return;
+    const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
+    if (!isValidRealName(actor)) {
+      openAuthModal(true);
+      showToast("⚠️ 세팅 완료 저장 전 작업자 실명을 먼저 등록해 주세요.");
+      return;
+    }
+    const checkedIds = [];
+    document.querySelectorAll("#setupChecklistBody input[type='checkbox']:not(:disabled):checked").forEach((chk) => {
+      checkedIds.push(chk.value);
+    });
+    const memo = ($("setupMemoInput")?.value || "").trim();
+    const targetD = state.scheduleData?.target_date || state.scheduleDate || getTodayKstIso();
+
+    try {
+      const resp = await apiFetch("/api/schedule/setup-complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_date: targetD,
+          time_slot: clsObj.시간대구분 || "",
+          class_time: clsObj.수업시간 || "",
+          room: clsObj.강의실_표준 || clsObj.강의실 || "",
+          teacher_name: clsObj.선생님 || "",
+          subject: clsObj.과목 || "",
+          actor,
+          completed: Boolean(completed),
+          checked_items: checkedIds,
+          memo,
+        }),
+      });
+      clsObj.setup_status = resp.setup_status || { completed: Boolean(completed), actor, memo };
+      // Recompute setup summary in state so UI updates immediately without extra network roundtrip
+      if (state.scheduleData && Array.isArray(state.scheduleData.classes)) {
+        let tot = 0, done = 0, sp = 0;
+        state.scheduleData.classes.forEach((c) => {
+          const isCanc = String(c.비고 || "").includes("휴강");
+          if (c.setup_guide && !isCanc) {
+            tot += 1;
+            if (c.setup_guide.has_special) sp += 1;
+            if (c.setup_status && c.setup_status.completed) done += 1;
+          }
+        });
+        state.scheduleData.setup_summary = {
+          ...(state.scheduleData.setup_summary || {}),
+          total: tot,
+          completed: done,
+          pending: Math.max(0, tot - done),
+          special_count: sp,
+        };
+      }
+      $("classSetupModal")?.classList.add("hidden");
+      renderScheduleTab();
+      showToast(resp.message || "✅ 수업세팅 상태 저장 완료");
+    } catch (err) {
+      alert(`❌ 저장 실패: ${err.message}`);
     }
   }
 
@@ -2857,6 +3052,30 @@
       });
     }
     if ($("scheduleSearchInput")) $("scheduleSearchInput").addEventListener("input", renderScheduleTab);
+    if ($("btnSetupModalClose")) $("btnSetupModalClose").addEventListener("click", () => $("classSetupModal")?.classList.add("hidden"));
+    if ($("classSetupModal")) {
+      $("classSetupModal").addEventListener("click", (e) => {
+        if (e.target === $("classSetupModal")) $("classSetupModal").classList.add("hidden");
+      });
+    }
+    if ($("btnSetupCheckAll")) {
+      $("btnSetupCheckAll").addEventListener("click", () => {
+        document.querySelectorAll("#setupChecklistBody input[type='checkbox']:not(:disabled)").forEach((chk) => {
+          chk.checked = true;
+        });
+      });
+    }
+    if ($("btnSetupSaveDone")) $("btnSetupSaveDone").addEventListener("click", () => submitClassSetupModal(true));
+    if ($("btnSetupUndo")) $("btnSetupUndo").addEventListener("click", () => submitClassSetupModal(false));
+    if ($("btnSetupQuickHvacOn")) {
+      $("btnSetupQuickHvacOn").addEventListener("click", async () => {
+        const cls = state.setupModalClass;
+        if (!cls || !cls.hvac_info || !(cls.hvac_info.unit_ids || []).length) return;
+        const room = cls.hvac_info.room || cls.강의실_표준 || "";
+        if (!confirm(`[${room}] 강사님 세팅 특이사항에 따라 에어컨 예냉 ON을 실행할까요?`)) return;
+        await submitHvacControl(cls.hvac_info.unit_ids, `${room} 수업세팅 에어컨 ON`, { power: "ON" });
+      });
+    }
 
     if ($("btnHvacRefresh")) $("btnHvacRefresh").addEventListener("click", () => loadHvacStatus(true));
     if ($("hvacSearchInput")) $("hvacSearchInput").addEventListener("input", renderHvacTab);

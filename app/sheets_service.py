@@ -68,8 +68,14 @@ SHEET_SIGNAGE_PORTRAITS = "사이니지_강사사진"
 SHEET_HVAC_SNAPSHOT = "에어컨_상태스냅샷"
 SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
 SHEET_HVAC_SCHEDULES = "에어컨_예약목록"
+SHEET_TEACHER_SETUP_NOTES = "강사_수업세팅특이사항"
+SHEET_CLASS_SETUP_LOGS = "수업세팅_완료이력"
+TEACHER_SETUP_SOURCE_SHEET_ID = "1demjrwtCHpj29ByFeDcmrqY15UPtPKPh1P_wNrxjCAY"
+TEACHER_SETUP_FALLBACK_FILE = BASE_DIR / "app" / "data" / "teacher_setup_notes.json"
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+_SETUP_NOTES_LOCK = threading.Lock()
+_SETUP_NOTES_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 
 SIGNAGE_GAS_EXEC_URL: str = (
     os.getenv("SIGNAGE_GAS_EXEC_URL", "").strip()
@@ -181,6 +187,11 @@ TICKET_COLUMNS: List[str] = [
     "처리메모", "사진URL", "신고자", "완료일시", "예상_확정비용",
     "현장공개_메모", "완료사진_URL", "최종업데이트일시",
 ]
+TEACHER_SETUP_COLUMNS: List[str] = ["과목", "강사명", "특이사항", "갱신일시"]
+CLASS_SETUP_LOG_COLUMNS: List[str] = [
+    "세팅ID", "수업일자", "시간대구분", "수업시간", "강의실", "강사명", "과목",
+    "담당조교", "완료시각", "체크항목JSON", "세팅상태", "비고",
+]
 
 QR_ZONE_CATALOG: Dict[str, Dict[str, str]] = {
     "7F_M_WC": {"구역유형": "화장실", "층": "7F", "세부위치": "7층 남자화장실", "설비_기기연계": "비데·소변기센서", "보수분류": "소변기/비데 보수"},
@@ -215,6 +226,8 @@ LOCAL_FILE_MAP: Dict[str, Path] = {
     SHEET_VISITOR_PARKING_LOG: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "visitor_parking_logs.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "visitor_parking_logs.json"),
     SHEET_SPEC_TEACHERS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "special_lecture_teachers.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "special_lecture_teachers.json"),
     SHEET_SPEC_LOGS: (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets" / "special_lecture_parking_logs.json") if (WORKSPACE_ROOT / "academy_ops_hub" / "data" / "assets").is_dir() else (DATA_DIR / "special_lecture_parking_logs.json"),
+    SHEET_TEACHER_SETUP_NOTES: DATA_DIR / "teacher_setup_notes_sync.json",
+    SHEET_CLASS_SETUP_LOGS: DATA_DIR / "class_setup_logs.json",
 }
 
 _GS_CACHE: Dict[str, Any] = {"bundle": None, "ts": 0.0}
@@ -2386,6 +2399,551 @@ def load_signage_portraits_bundle(portraits_json_path: Path, force_refresh: bool
     return dict(payload)
 
 
+DEFAULT_SETUP_RULE_LINES: List[str] = [
+    "*기본 세팅값 : 빔/노트북 (리모컨+포인터+충전기는 세트입니다), 생수 2병, 지우개, 분필 3세트(흰5/빨3/노3/파3)",
+    "*기본 세팅값에서 강사별 개인적으로 들고오시는건 제외하고 세팅 / 단, 개인 노트북의 경우 노트북을 제외한 나머지는 전부 세팅필요",
+]
+
+_SETUP_TEACHER_ALIASES: Dict[str, str] = {
+    "미친국어": "이현호",
+    "미친국어(이현호)": "이현호",
+    "이현호(미친국어)": "이현호",
+    "현자의돌": "현돌(임수민)",
+    "현자의돌(임수민)": "현돌(임수민)",
+    "현돌": "현돌(임수민)",
+    "임수민": "현돌(임수민)",
+    "nextus": "nextus",
+}
+
+
+def _norm_setup_teacher_key(name: Any) -> str:
+    s = re.sub(r"\s+", "", str(name or "").strip()).lower()
+    s = re.sub(r"(선생님|강사님|강사|t)$", "", s)
+    if s in _SETUP_TEACHER_ALIASES:
+        return _SETUP_TEACHER_ALIASES[s]
+    s_no_paren = re.sub(r"\([^)]*\)", "", s)
+    return _SETUP_TEACHER_ALIASES.get(s, _SETUP_TEACHER_ALIASES.get(s_no_paren, s))
+
+
+def _parse_teacher_setup_sheet_matrix(values: List[List[Any]]) -> Dict[str, Any]:
+    base_rules: List[str] = []
+    if len(values) >= 3 and values[2] and str(values[2][0] or "").strip():
+        base_rules = [ln.strip() for ln in str(values[2][0]).splitlines() if ln.strip()]
+    if not base_rules:
+        base_rules = list(DEFAULT_SETUP_RULE_LINES)
+
+    now_s = get_kst_now()
+    records: List[Dict[str, str]] = []
+    for c_subj, c_name, c_note in ((0, 1, 2), (4, 5, 6)):
+        parent_subj = ""
+        cur_subj = ""
+        for r_idx, row in enumerate(values):
+            if r_idx < 3:
+                continue
+            s_raw = str(row[c_subj] if len(row) > c_subj else "").strip()
+            name = str(row[c_name] if len(row) > c_name else "").strip()
+            note = str(row[c_note] if len(row) > c_note else "").strip()
+            if s_raw:
+                if "고1" in s_raw or "고2" in s_raw:
+                    cur_subj = f"{parent_subj}({s_raw})" if parent_subj else s_raw
+                else:
+                    parent_subj = s_raw
+                    cur_subj = s_raw
+            if not name:
+                continue
+            records.append(
+                {
+                    "과목": cur_subj or parent_subj or "기타",
+                    "강사명": name,
+                    "특이사항": note,
+                    "갱신일시": now_s,
+                }
+            )
+    return {
+        "source_sheet_id": TEACHER_SETUP_SOURCE_SHEET_ID,
+        "base_rule_lines": base_rules,
+        "synced_at": now_s,
+        "records": records,
+    }
+
+
+def _load_bundled_setup_notes() -> Dict[str, Any]:
+    if TEACHER_SETUP_FALLBACK_FILE.is_file():
+        try:
+            raw = json.loads(TEACHER_SETUP_FALLBACK_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("records"), list):
+                return raw
+        except Exception:
+            pass
+    return {
+        "source_sheet_id": TEACHER_SETUP_SOURCE_SHEET_ID,
+        "base_rule_lines": list(DEFAULT_SETUP_RULE_LINES),
+        "synced_at": "",
+        "records": [],
+    }
+
+
+def load_teacher_setup_notes(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    강사별 세팅 특이사항을 로드합니다.
+    1) 원본 구글 시트(1demjrwtCHpj29ByFeDcmrqY15UPtPKPh1P_wNrxjCAY) 실시간 조회 (공유 허용 시)
+    2) 러셀대치_통합DB › 강사_수업세팅특이사항 시트/로컬 캐시
+    3) 번들 JSON 폴백(app/data/teacher_setup_notes.json)
+    """
+    now_ts = time.time()
+    with _SETUP_NOTES_LOCK:
+        cached = _SETUP_NOTES_CACHE.get("payload")
+        if not force_refresh and cached and (now_ts - float(_SETUP_NOTES_CACHE.get("ts") or 0.0) < 180.0):
+            return dict(cached)
+
+    bundled = _load_bundled_setup_notes()
+    base_rules = list(bundled.get("base_rule_lines") or DEFAULT_SETUP_RULE_LINES)
+    records: List[Dict[str, str]] = []
+    source = "bundled_json"
+    synced_at = str(bundled.get("synced_at") or "")
+
+    # 1) 원본 시트 직접 조회 시도 (서비스 계정 뷰어 공유 시 실시간 반영)
+    bundle = get_google_bundle()
+    if bundle and bundle.get("gc") is not None and TEACHER_SETUP_SOURCE_SHEET_ID:
+        try:
+            src_sh = bundle["gc"].open_by_key(TEACHER_SETUP_SOURCE_SHEET_ID)
+            src_ws = src_sh.get_worksheet(0)
+            vals = src_ws.get_all_values()
+            parsed = _parse_teacher_setup_sheet_matrix(vals)
+            if parsed.get("records"):
+                records = parsed["records"]
+                base_rules = parsed["base_rule_lines"]
+                synced_at = parsed["synced_at"]
+                source = "source_gsheet_live"
+                try:
+                    overwrite_ws_df(
+                        SHEET_TEACHER_SETUP_NOTES,
+                        pd.DataFrame(records),
+                        TEACHER_SETUP_COLUMNS,
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            records = []
+
+    # 2) 러셀대치_통합DB › 강사_수업세팅특이사항 시트/로컬 조회
+    if not records:
+        try:
+            df_s = read_ws_df(SHEET_TEACHER_SETUP_NOTES, TEACHER_SETUP_COLUMNS)
+            if df_s is not None and not df_s.empty:
+                recs_s: List[Dict[str, str]] = []
+                for _, r in df_s.iterrows():
+                    nm = str(r.get("강사명") or "").strip()
+                    if not nm:
+                        continue
+                    recs_s.append(
+                        {
+                            "과목": str(r.get("과목") or "").strip(),
+                            "강사명": nm,
+                            "특이사항": str(r.get("특이사항") or "").strip(),
+                            "갱신일시": str(r.get("갱신일시") or "").strip(),
+                        }
+                    )
+                if recs_s:
+                    records = recs_s
+                    synced_at = str(recs_s[0].get("갱신일시") or synced_at)
+                    source = "ops_db_sheet"
+        except Exception:
+            records = []
+
+    # 3) 번들 JSON 폴백
+    if not records:
+        records = [dict(r) for r in (bundled.get("records") or []) if isinstance(r, dict)]
+        source = "bundled_json"
+
+    payload = {
+        "source": source,
+        "source_sheet_id": TEACHER_SETUP_SOURCE_SHEET_ID,
+        "base_rule_lines": base_rules,
+        "synced_at": synced_at,
+        "records": records,
+    }
+    with _SETUP_NOTES_LOCK:
+        _SETUP_NOTES_CACHE["ts"] = now_ts
+        _SETUP_NOTES_CACHE["payload"] = payload
+    return dict(payload)
+
+
+def _split_setup_items(raw_note: str) -> List[str]:
+    """특이사항 문자열을 괄호 내부 쉼표는 보존하며 조교용 체크리스트 항목 단위로 분리합니다."""
+    text = str(raw_note or "").strip()
+    if not text or text == "-":
+        return []
+    items: List[str] = []
+    for line in text.splitlines():
+        ln = re.sub(r"^[●•\-\*]\s*", "", line.strip()).strip()
+        if not ln or ln == "-":
+            continue
+        buf: List[str] = []
+        depth = 0
+        for ch in ln:
+            if ch in "(（[":
+                depth += 1
+            elif ch in ")）]" and depth > 0:
+                depth -= 1
+            if ch == "," and depth == 0:
+                seg = "".join(buf).strip()
+                if seg:
+                    items.append(seg)
+                buf = []
+            else:
+                buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            items.append(tail)
+    return items
+
+
+def _resolve_teacher_setup_entries(
+    teacher_name: str,
+    subject: str,
+    records: List[Dict[str, str]],
+) -> List[Dict[str, str]]:
+    t_clean = str(teacher_name or "").strip()
+    if not t_clean or not records:
+        return []
+    subj_clean = re.sub(r"\s+", "", str(subject or "").strip())
+
+    def _find_by_token(tok: str) -> List[Dict[str, str]]:
+        tk = _norm_setup_teacher_key(tok)
+        tk_noparen = re.sub(r"\([^)]*\)", "", tk)
+        exact_hits = [r for r in records if _norm_setup_teacher_key(r.get("강사명")) == tk]
+        if not exact_hits and tk_noparen and tk_noparen != tk:
+            exact_hits = [r for r in records if _norm_setup_teacher_key(r.get("강사명")) == tk_noparen]
+        if len(exact_hits) <= 1 or not subj_clean:
+            return exact_hits
+        subj_filtered = [
+            r for r in exact_hits
+            if (
+                ("논술" in subj_clean and "논술" in str(r.get("과목") or ""))
+                or ("국어" in subj_clean and "국어" in str(r.get("과목") or ""))
+                or ("수학" in subj_clean and "수학" in str(r.get("과목") or ""))
+                or ("영어" in subj_clean and "영어" in str(r.get("과목") or ""))
+            )
+        ]
+        return subj_filtered or exact_hits[:1]
+
+    parts = [p.strip() for p in re.split(r"[·,/&]", t_clean) if p.strip()]
+    if len(parts) > 1:
+        team_hits = _find_by_token(t_clean)
+        if team_hits:
+            return team_hits
+        merged: List[Dict[str, str]] = []
+        seen_names: set = set()
+        for p in parts:
+            for h in _find_by_token(p):
+                if h.get("강사명") not in seen_names:
+                    seen_names.add(h.get("강사명"))
+                    merged.append(h)
+        return merged
+    return _find_by_token(t_clean)
+
+
+def build_teacher_setup_guide(
+    teacher_name: str,
+    subject: str,
+    setup_bundle: Dict[str, Any],
+) -> Dict[str, Any]:
+    records = list((setup_bundle or {}).get("records") or [])
+    matched_entries = _resolve_teacher_setup_entries(teacher_name, subject, records)
+
+    if len(matched_entries) > 1:
+        raw_note = "\n".join(
+            f"[{e.get('강사명')}] {str(e.get('특이사항') or '-').strip()}" for e in matched_entries
+        )
+    elif len(matched_entries) == 1:
+        raw_note = str(matched_entries[0].get("특이사항") or "").strip()
+    else:
+        raw_note = ""
+
+    is_registered_in_sheet = bool(matched_entries)
+    has_special = bool(raw_note and raw_note != "-")
+    note_compact = re.sub(r"\s+", "", raw_note)
+
+    # 1) 기본 세팅 4종 자동 제외/변형 규칙 적용
+    no_beam_laptop = ("빔/노트북세팅x" in note_compact.lower()) or ("빔세팅x" in note_compact.lower())
+    own_laptop = ("개인노트북" in note_compact)
+    custom_laptop = any(k in note_compact for k in ("레노버", "한글되는", "와이파이되는", "빔/노트북세팅", "빔세팅"))
+
+    if no_beam_laptop:
+        beam_item = {
+            "id": "base_beam",
+            "label": "빔 · 노트북 세트 (리모컨+포인터+충전기)",
+            "excluded": True,
+            "status_note": "기본 세팅 제외 (요청 시에만 세팅)",
+        }
+    elif own_laptop:
+        beam_item = {
+            "id": "base_beam",
+            "label": "빔 · 리모컨 · 포인터 · 충전기 세팅 (개인 노트북 제외)",
+            "excluded": False,
+            "status_note": "개인 노트북 지참 → 노트북 제외 나머지 세트 전부 세팅 필수",
+        }
+    elif custom_laptop:
+        beam_item = {
+            "id": "base_beam",
+            "label": "빔 · 지정 노트북 세트 (레노버/한글/Wi-Fi 확인)",
+            "excluded": False,
+            "status_note": "특수/전용 노트북 조건 특이사항 확인",
+        }
+    else:
+        beam_item = {
+            "id": "base_beam",
+            "label": "빔 · 노트북 (리모컨+포인터+충전기 세트)",
+            "excluded": False,
+            "status_note": "기본 세팅",
+        }
+
+    # 생수
+    if "생수5병" in note_compact:
+        water_lbl, water_note = "생수 5병", "기본 2병 → 5병으로 증량"
+    elif "물3병" in note_compact:
+        water_lbl, water_note = "생수 3병", "기본 2병 → 3병으로 증량"
+    elif "미지근한물" in note_compact:
+        water_lbl, water_note = "미지근한 생수 2병", "냉장 물 대신 미지근한 물 세팅"
+    else:
+        water_lbl, water_note = "생수 2병", "기본 세팅"
+
+    # 분필
+    if "개인분필" in note_compact:
+        chalk_item = {
+            "id": "base_chalk",
+            "label": "분필 3세트 (흰5/빨3/노3/파3)",
+            "excluded": True,
+            "status_note": "세팅 제외 (개인 분필 지참)",
+        }
+    elif "흰색분필만" in note_compact:
+        chalk_item = {
+            "id": "base_chalk",
+            "label": "흰색 분필만 세팅",
+            "excluded": False,
+            "status_note": "빨강·노랑·파랑 제외, 흰색만 세팅",
+        }
+    elif "빨간분필세팅x" in note_compact.lower():
+        chalk_item = {
+            "id": "base_chalk",
+            "label": "분필 세팅 (빨간색 제외, 나머지 각 5개)",
+            "excluded": False,
+            "status_note": "빨간 분필 X · 흰/노/파 5개씩",
+        }
+    elif "흰/노분필한세트만" in note_compact:
+        chalk_item = {
+            "id": "base_chalk",
+            "label": "흰색 · 노랑 분필 1세트만 세팅",
+            "excluded": False,
+            "status_note": "흰/노 한 세트만",
+        }
+    else:
+        chalk_item = {
+            "id": "base_chalk",
+            "label": "분필 3세트 (흰5/빨3/노3/파3)",
+            "excluded": False,
+            "status_note": "기본 세팅",
+        }
+
+    # 지우개
+    if "물지x" in note_compact.lower():
+        eraser_lbl, eraser_note = "일반 지우개 세팅 (물지 제외)", "물지우개 X"
+    elif any(k in note_compact for k in ("지우개", "패드", "뚱지", "물지")):
+        eraser_lbl, eraser_note = "칠판 지우개 · 패드 (수량 특이사항 확인)", "여분/뚱지·물지 조건 반영"
+    else:
+        eraser_lbl, eraser_note = "칠판 지우개 (기본)", "기본 세팅"
+
+    base_items = [
+        beam_item,
+        {"id": "base_water", "label": water_lbl, "excluded": False, "status_note": water_note},
+        {"id": "base_eraser", "label": eraser_lbl, "excluded": False, "status_note": eraser_note},
+        chalk_item,
+    ]
+
+    # 2) 특이사항 개별 항목 분리
+    special_items: List[Dict[str, str]] = []
+    if len(matched_entries) > 1:
+        for e in matched_entries:
+            prefix = str(e.get("강사명") or "").strip()
+            for idx, it_txt in enumerate(_split_setup_items(e.get("특이사항", ""))):
+                special_items.append({"id": f"sp_{prefix}_{idx}", "label": f"[{prefix}] {it_txt}"})
+    else:
+        for idx, it_txt in enumerate(_split_setup_items(raw_note)):
+            special_items.append({"id": f"sp_{idx}", "label": it_txt})
+
+    # 3) 요약 배지 추출 (모바일 카드 스캔용)
+    badges: List[Dict[str, str]] = []
+    if no_beam_laptop:
+        badges.append({"tone": "slate", "text": "🚫 빔·노트북X"})
+    elif own_laptop:
+        badges.append({"tone": "blue", "text": "💻 개인노트북(나머지세팅)"})
+    elif "레노버1번" in note_compact:
+        badges.append({"tone": "violet", "text": "🖥️ 전용 레노버1번"})
+    elif "레노버2번" in note_compact:
+        badges.append({"tone": "violet", "text": "🖥️ 전용 레노버2번"})
+    elif "한글되는" in note_compact or "와이파이되는" in note_compact:
+        badges.append({"tone": "violet", "text": "🖥️ 노트북조건(한글/Wi-Fi)"})
+
+    if "개인분필" in note_compact:
+        badges.append({"tone": "slate", "text": "🖊️ 개인분필(분필제외)"})
+    elif "흰색분필만" in note_compact or "빨간분필" in note_compact or "흰/노분필" in note_compact:
+        badges.append({"tone": "amber", "text": "🖍️ 분필조건"})
+
+    if any(k in note_compact for k in ("개인마이크", "무선마이크", "마이크볼륨", "마이크헤드", "오디오선")):
+        badges.append({"tone": "teal", "text": "🎤 마이크·오디오"})
+    if "멀티탭" in note_compact:
+        badges.append({"tone": "amber", "text": "🔌 멀티탭"})
+    if "삼각대" in note_compact:
+        badges.append({"tone": "amber", "text": "🔭 삼각대"})
+    if "젠더" in note_compact or "hdmi" in note_compact.lower():
+        badges.append({"tone": "amber", "text": "🔗 HDMI/C타입젠더"})
+    needs_hvac_ac = ("에어컨" in note_compact) or ("21도" in note_compact)
+    if needs_hvac_ac:
+        badges.append({"tone": "sky", "text": "❄️ 에어컨 가동/온도확인"})
+    if "디밍" in note_compact:
+        badges.append({"tone": "violet", "text": "💡 디밍OFF"})
+    if any(k in note_compact for k in ("출석부", "연구실", "교무실", "패킹", "대봉투", "비치")):
+        badges.append({"tone": "orange", "text": "📋 출석부·자료전달"})
+    if any(k in note_compact for k in ("쉬시", "쉬는시간", "칠판")):
+        badges.append({"tone": "orange", "text": "🧽 쉬는시간 판서지우기확인"})
+
+    if not has_special:
+        display_note = "기본 세팅값 진행 (빔/노트북 세트 · 생수2 · 지우개 · 분필3세트)"
+        if not is_registered_in_sheet:
+            badges.append({"tone": "slate", "text": "기본 세팅(시트 미등록)"})
+        else:
+            badges.append({"tone": "green", "text": "기본 세팅만"})
+    else:
+        display_note = raw_note
+
+    return {
+        "matched": is_registered_in_sheet,
+        "has_special": has_special,
+        "raw_note": raw_note,
+        "display_note": display_note,
+        "summary_badges": badges[:6],
+        "base_items": base_items,
+        "special_items": special_items,
+        "needs_hvac_ac": needs_hvac_ac,
+    }
+
+
+def _make_class_setup_id(target_date_iso: str, room: str, class_time: str, teacher_name: str) -> str:
+    d_tok = re.sub(r"[^0-9]", "", str(target_date_iso or ""))[:8]
+    r_tok = re.sub(r"\s+", "", str(room or ""))
+    t_tok = re.sub(r"\s+", "", str(class_time or ""))
+    n_tok = _norm_setup_teacher_key(teacher_name)
+    raw = f"{d_tok}|{r_tok}|{t_tok}|{n_tok}"
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10].upper()
+    return f"SET_{d_tok}_{digest}"
+
+
+def load_class_setup_status_map(target_date_iso: str) -> Dict[str, Dict[str, Any]]:
+    df = read_ws_df(SHEET_CLASS_SETUP_LOGS, CLASS_SETUP_LOG_COLUMNS)
+    out: Dict[str, Dict[str, Any]] = {}
+    if df is None or df.empty:
+        return out
+    t_iso = str(target_date_iso or "").strip()[:10]
+    for _, row in df.iterrows():
+        if str(row.get("수업일자") or "").strip()[:10] != t_iso:
+            continue
+        sid = str(row.get("세팅ID") or "").strip()
+        if not sid:
+            sid = _make_class_setup_id(
+                t_iso,
+                str(row.get("강의실") or ""),
+                str(row.get("수업시간") or ""),
+                str(row.get("강사명") or ""),
+            )
+        checked_raw = str(row.get("체크항목JSON") or "").strip()
+        checked_items: List[str] = []
+        if checked_raw:
+            try:
+                parsed = json.loads(checked_raw)
+                if isinstance(parsed, list):
+                    checked_items = [str(x) for x in parsed if str(x).strip()]
+            except Exception:
+                checked_items = []
+        status_s = str(row.get("세팅상태") or "").strip()
+        out[sid] = {
+            "setup_id": sid,
+            "completed": status_s == "완료",
+            "status": status_s or "미완료",
+            "actor": str(row.get("담당조교") or "").strip(),
+            "completed_at": str(row.get("완료시각") or "").strip(),
+            "checked_items": checked_items,
+            "memo": str(row.get("비고") or "").strip(),
+        }
+    return out
+
+
+def save_class_setup_status(
+    *,
+    target_date: str,
+    time_slot: str,
+    class_time: str,
+    room: str,
+    teacher_name: str,
+    subject: str,
+    actor: str,
+    completed: bool = True,
+    checked_items: Optional[List[str]] = None,
+    memo: str = "",
+) -> Tuple[bool, str, Dict[str, Any]]:
+    t_iso = str(target_date or "").strip()[:10]
+    if not t_iso:
+        t_iso = kst_now().strftime("%Y-%m-%d")
+    sid = _make_class_setup_id(t_iso, room, class_time, teacher_name)
+    now_s = get_kst_now()
+    status_s = "완료" if completed else "미완료"
+    checked_clean = [str(x) for x in (checked_items or []) if str(x).strip()]
+    rec = {
+        "세팅ID": sid,
+        "수업일자": t_iso,
+        "시간대구분": str(time_slot or "").strip(),
+        "수업시간": str(class_time or "").strip(),
+        "강의실": str(room or "").strip(),
+        "강사명": str(teacher_name or "").strip(),
+        "과목": str(subject or "").strip(),
+        "담당조교": str(actor or "").strip(),
+        "완료시각": now_s if completed else "",
+        "체크항목JSON": json.dumps(checked_clean, ensure_ascii=False),
+        "세팅상태": status_s,
+        "비고": str(memo or "").strip(),
+    }
+
+    df = read_ws_df(SHEET_CLASS_SETUP_LOGS, CLASS_SETUP_LOG_COLUMNS)
+    rows_list = df.to_dict("records") if (df is not None and not df.empty) else []
+    replaced = False
+    for idx, existing in enumerate(rows_list):
+        if str(existing.get("세팅ID") or "").strip() == sid:
+            rows_list[idx] = rec
+            replaced = True
+            break
+    if not replaced:
+        rows_list.append(rec)
+
+    # 최근 90일치 또는 1000건만 유지해 시트 비대화 방지
+    if len(rows_list) > 1000:
+        rows_list = rows_list[-1000:]
+
+    ok, msg = overwrite_ws_df(
+        SHEET_CLASS_SETUP_LOGS,
+        pd.DataFrame(rows_list),
+        CLASS_SETUP_LOG_COLUMNS,
+    )
+    return ok, msg, {
+        "setup_id": sid,
+        "completed": bool(completed),
+        "status": status_s,
+        "actor": rec["담당조교"],
+        "completed_at": rec["완료시각"],
+        "checked_items": checked_clean,
+        "memo": rec["비고"],
+    }
+
+
 def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool = False) -> Dict[str, Any]:
     """
     지정 날짜(기본 KST 오늘)의 수업 및 강의실 배정 현황과 시간대별 빈 강의실을 반환합니다.
@@ -2567,6 +3125,58 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "no_plate": sum(1 for v in sp_seen_teachers.values() if v == "no_plate"),
     }
 
+    # 강사별 수업세팅 특이사항 + 당일 조교 세팅 완료 현황 매핑
+    try:
+        setup_bundle = load_teacher_setup_notes(force_refresh=force_refresh)
+    except Exception:
+        setup_bundle = {"source": "unavailable", "base_rule_lines": list(DEFAULT_SETUP_RULE_LINES), "records": []}
+    try:
+        setup_status_map = load_class_setup_status_map(t_date_iso)
+    except Exception:
+        setup_status_map = {}
+
+    setup_target_cnt = 0
+    setup_done_cnt = 0
+    setup_special_cnt = 0
+    for it in matched:
+        t_name = str(it.get("선생님") or "").strip()
+        subj = str(it.get("과목") or "").strip()
+        room_lbl = str(it.get("강의실_표준") or it.get("강의실") or "").strip()
+        cls_tm = str(it.get("수업시간") or "").strip()
+        is_valid_cls = _is_valid_instructor_schedule_row(it)
+        is_canceled = "휴강" in str(it.get("비고") or "")
+        if is_valid_cls and t_name:
+            guide = build_teacher_setup_guide(t_name, subj, setup_bundle)
+            sid = _make_class_setup_id(t_date_iso, room_lbl, cls_tm, t_name)
+            st_info = setup_status_map.get(sid) or {
+                "setup_id": sid,
+                "completed": False,
+                "status": "미완료",
+                "actor": "",
+                "completed_at": "",
+                "checked_items": [],
+                "memo": "",
+            }
+            it["setup_id"] = sid
+            it["setup_guide"] = guide
+            it["setup_status"] = st_info
+            if not is_canceled:
+                setup_target_cnt += 1
+                if guide.get("has_special"):
+                    setup_special_cnt += 1
+                if st_info.get("completed"):
+                    setup_done_cnt += 1
+
+    setup_summary = {
+        "total": setup_target_cnt,
+        "completed": setup_done_cnt,
+        "pending": max(0, setup_target_cnt - setup_done_cnt),
+        "special_count": setup_special_cnt,
+        "source": setup_bundle.get("source", "bundled_json"),
+        "synced_at": setup_bundle.get("synced_at", ""),
+        "base_rule_lines": setup_bundle.get("base_rule_lines") or list(DEFAULT_SETUP_RULE_LINES),
+    }
+
     return {
         "ok": True,
         "target_date": t_date_iso,
@@ -2583,6 +3193,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "classes": matched,
         "empty_rooms_by_slot": empty_rooms_by_slot,
         "special_parking_summary": special_parking_summary,
+        "setup_summary": setup_summary,
     }
 
 
