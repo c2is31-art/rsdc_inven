@@ -140,13 +140,51 @@ ZONE_SELF_GUIDE_MAP: Dict[str, List[str]] = {
     ],
 }
 
-FLOOR_COLUMNS: List[str] = ["2F", "6F", "7F", "바자관"]
+AUDIT_FLOOR_COLUMNS: List[str] = ["2F", "5층 창고", "7F"]
+FLOOR_COLUMNS: List[str] = list(AUDIT_FLOOR_COLUMNS)
+STOCK_FLOOR_COLUMNS: List[str] = ["2F", "5층 창고", "6F", "7F", "바자관"]
 FLOOR_LABEL_TO_COL: Dict[str, str] = {
     "2F": "2F_재고",
+    "2층": "2F_재고",
+    "5층 창고": "5층창고_재고",
+    "5층창고": "5층창고_재고",
+    "5F 창고": "5층창고_재고",
+    "5F": "5층창고_재고",
+    "5층": "5층창고_재고",
     "6F": "6F_재고",
+    "6층": "6F_재고",
     "7F": "7F_재고",
+    "7층": "7F_재고",
     "바자관": "바자관_재고",
 }
+_AUDIT_FLOOR_ALIAS: Dict[str, str] = {
+    "2f": "2F",
+    "2층": "2F",
+    "5층창고": "5층 창고",
+    "5f창고": "5층 창고",
+    "5f": "5층 창고",
+    "5층": "5층 창고",
+    "7f": "7F",
+    "7층": "7F",
+}
+
+
+def normalize_audit_floor(raw_val: Any) -> str:
+    """실사 대상층 표기를 `2F` / `5층 창고` / `7F` 표준값으로 정규화합니다(6F·바자관 제외)."""
+    compact = re.sub(r"\s+", "", str(raw_val or "").strip()).lower()
+    return _AUDIT_FLOOR_ALIAS.get(compact, "")
+
+
+def parse_audit_target_floors(raw_val: Any) -> List[str]:
+    """실사_대상층 셀 문자열(`2F, 5층 창고, 7F` 등)을 공백 포함 토큰을 유지해 파싱합니다."""
+    out: List[str] = []
+    for tok in re.split(r"[,/|]+", str(raw_val or "")):
+        norm = normalize_audit_floor(tok)
+        if norm in AUDIT_FLOOR_COLUMNS and norm not in out:
+            out.append(norm)
+    return out
+
+
 URGENCY_OPTIONS: List[str] = [
     "P0 (즉시·2시간 내)",
     "P1 (당일·24시간 내)",
@@ -158,7 +196,7 @@ MASTER_COLUMNS: List[str] = [
     "품목ID", "카테고리", "품목명", "단위", "보관장소", "세부보관위치", "선반_대표분류",
     "실사_입력단위", "박스_단위명", "낱개_단위명", "박스당_입수량",
     "현재고_박스", "현재고_잔여낱개", "현재고_총낱개환산", "현재고_합계",
-    "2F_재고", "6F_재고", "7F_재고", "바자관_재고",
+    "2F_재고", "5층창고_재고", "6F_재고", "7F_재고", "바자관_재고",
     "안전재고_기준", "현장앱_노출", "조교_일일마감실사", "실사_대상층",
     "단위안내", "최근단가", "최근구매처", "수정일시",
 ]
@@ -770,7 +808,9 @@ def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy().astype(object)
     for col in MASTER_COLUMNS:
         if col not in out.columns:
-            out[col] = ""
+            out[col] = pd.Series([""] * len(out), index=out.index, dtype=object)
+        else:
+            out[col] = out[col].astype(object)
     for i, r in out.iterrows():
         nm = normalize_battery_name(r.get("품목명", ""))
         out.at[i, "품목명"] = nm
@@ -797,7 +837,7 @@ def normalize_master_df(df: pd.DataFrame) -> pd.DataFrame:
         out.at[i, "현재고_합계"] = tot
         out.at[i, "현장앱_노출"] = True if str(r.get("현장앱_노출", "")).strip() == "" else to_bool(r.get("현장앱_노출"), True)
         out.at[i, "조교_일일마감실사"] = to_bool(r.get("조교_일일마감실사"), False)
-        out.at[i, "실사_대상층"] = str(r.get("실사_대상층") or "").strip() or ",".join(FLOOR_COLUMNS)
+        out.at[i, "실사_대상층"] = str(r.get("실사_대상층") or "").strip() or ", ".join(AUDIT_FLOOR_COLUMNS)
         out.at[i, "안전재고_기준"] = max(0, to_int(r.get("안전재고_기준"), 5))
     return out[MASTER_COLUMNS].copy()
 
@@ -857,6 +897,7 @@ def search_master_stock_matches(query_text: str, master_df: pd.DataFrame) -> Lis
             "현재고_총낱개환산": tot,
             "포맷수량": format_stock_text(tot, pq, box_u, piece_u, mode),
             "2F_재고": to_int(r.get("2F_재고"), 0),
+            "5층창고_재고": to_int(r.get("5층창고_재고"), 0),
             "6F_재고": to_int(r.get("6F_재고"), 0),
             "7F_재고": to_int(r.get("7F_재고"), 0),
             "바자관_재고": to_int(r.get("바자관_재고"), 0),
@@ -954,7 +995,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
                 nm = normalize_battery_name(ar.get("품목명", ""))
                 prev_audit_map[(fl, nm)] = to_int(ar.get("금일마감수량"), 0)
 
-        for fl in FLOOR_COLUMNS:
+        for fl in AUDIT_FLOOR_COLUMNS:
             fl_aud = today_audits[today_audits["대상층"].astype(str).str.strip() == fl] if not today_audits.empty else pd.DataFrame()
             if not fl_aud.empty:
                 last_r = fl_aud.iloc[-1]
@@ -977,8 +1018,9 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
             safe_std = to_int(mr.get("안전재고_기준"), 5)
             loc_str = _format_storage_with_rack(mr.get("보관장소"), mr.get("세부보관위치"))
             guide = str(mr.get("단위안내") or "").strip()
-            raw_targets = [x.strip() for x in re.split(r"[,/|\s]+", str(mr.get("실사_대상층") or "")) if x.strip() in FLOOR_COLUMNS]
-            target_floors = raw_targets or list(FLOOR_COLUMNS)
+            raw_cell = str(mr.get("실사_대상층") or "").strip()
+            raw_targets = parse_audit_target_floors(raw_cell)
+            target_floors = raw_targets if raw_cell else list(AUDIT_FLOOR_COLUMNS)
 
             for fl in target_floors:
                 fl_col = FLOOR_LABEL_TO_COL[fl]
@@ -1052,6 +1094,7 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
                 "안전재고_기준": safe_std,
                 "부족여부": tot < safe_std,
                 "2F_재고": to_int(mr.get("2F_재고"), 0),
+                "5층창고_재고": to_int(mr.get("5층창고_재고"), 0),
                 "6F_재고": to_int(mr.get("6F_재고"), 0),
                 "7F_재고": to_int(mr.get("7F_재고"), 0),
                 "바자관_재고": to_int(mr.get("바자관_재고"), 0),
@@ -1072,7 +1115,9 @@ def build_bootstrap_payload(include_private: bool = False) -> Dict[str, Any]:
     return {
         "today": today_s,
         "server_time": get_kst_now(),
-        "floors": FLOOR_COLUMNS,
+        "floors": list(AUDIT_FLOOR_COLUMNS),
+        "audit_floors": list(AUDIT_FLOOR_COLUMNS),
+        "stock_floors": list(STOCK_FLOOR_COLUMNS),
         "urgency_options": URGENCY_OPTIONS,
         "qr_zones": QR_ZONE_CATALOG,
         "self_guides": ZONE_SELF_GUIDE_MAP,
@@ -1132,9 +1177,16 @@ def submit_daily_audit_payload(
     cur_a = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
     cur_m = normalize_master_df(read_ws_df(SHEET_MASTER, MASTER_COLUMNS)).astype(object)
 
-    clean_floors = [f for f in (target_floors or []) if f in FLOOR_COLUMNS]
+    clean_floors: List[str] = []
+    for raw_f in (target_floors or []):
+        nf = normalize_audit_floor(raw_f)
+        if nf in AUDIT_FLOOR_COLUMNS and nf not in clean_floors:
+            clean_floors.append(nf)
     if not clean_floors:
-        clean_floors = sorted({str(e.get("floor", "")).strip() for e in entries if str(e.get("floor", "")).strip() in FLOOR_COLUMNS})
+        for e in entries:
+            nf = normalize_audit_floor(e.get("floor"))
+            if nf in AUDIT_FLOOR_COLUMNS and nf not in clean_floors:
+                clean_floors.append(nf)
 
     if not cur_a.empty and clean_floors:
         keep_mask = ~((cur_a["실사일자"].astype(str).str.strip() == today_s) & (cur_a["대상층"].astype(str).str.strip().isin(clean_floors)))
@@ -1153,8 +1205,8 @@ def submit_daily_audit_payload(
     modified_pairs = set()
 
     for e in entries:
-        fl = str(e.get("floor", "")).strip()
-        if fl not in FLOOR_COLUMNS:
+        fl = normalize_audit_floor(e.get("floor"))
+        if fl not in AUDIT_FLOOR_COLUMNS:
             continue
         nm = normalize_battery_name(e.get("품목명", ""))
         mode = str(e.get("실사_입력단위", "박스+낱개 병행"))
@@ -1167,7 +1219,7 @@ def submit_daily_audit_payload(
         in_q = max(0, to_int(e.get("금일입고량"), 0))
         safe_std = max(0, to_int(e.get("안전재고_기준"), 5))
         reason_tag = str(e.get("급감_사유") or "").strip()
-        dst_fl = str(e.get("transfer_to_floor") or "").strip()
+        dst_fl = normalize_audit_floor(e.get("transfer_to_floor"))
         tr_qty = max(0, to_int(e.get("transfer_qty"), 0))
 
         close_q = compose_total_pieces(b_val, p_val, pack_q, mode=mode)
@@ -1176,7 +1228,7 @@ def submit_daily_audit_payload(
             modified_pairs.add((fl, nm))
         p_box, p_pcs = decompose_pieces(prev_q, pack_q)
 
-        valid_transfer = dst_fl in FLOOR_COLUMNS and dst_fl != fl and tr_qty > 0
+        valid_transfer = dst_fl in AUDIT_FLOOR_COLUMNS and dst_fl != fl and tr_qty > 0
         net_drop = used_q - (tr_qty if valid_transfer else 0)
         is_abn = net_drop >= max(5, int(prev_q * 0.45)) and prev_q > 0
         if valid_transfer and not is_abn:
@@ -1237,7 +1289,7 @@ def submit_daily_audit_payload(
         if nm in master_lookup:
             idx_m = master_lookup[nm]
             cur_m.at[idx_m, FLOOR_LABEL_TO_COL[fl]] = close_q
-            tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in FLOOR_COLUMNS)
+            tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in STOCK_FLOOR_COLUMNS)
             tb, tr = decompose_pieces(tot_q, pack_q)
             cur_m.at[idx_m, "현재고_박스"] = tb
             cur_m.at[idx_m, "현재고_잔여낱개"] = tr
@@ -1579,13 +1631,12 @@ def check_and_send_audit_reminder_cloud(
         for _, mr in master_df.iterrows():
             if not bool(mr.get("조교_일일마감실사")):
                 continue
-            for fl_tok in re.split(r"[,/|\s]+", str(mr.get("실사_대상층") or "")):
-                fl_c = fl_tok.strip()
-                if fl_c in FLOOR_COLUMNS and fl_c not in seen_f:
+            for fl_c in parse_audit_target_floors(mr.get("실사_대상층")):
+                if fl_c in AUDIT_FLOOR_COLUMNS and fl_c not in seen_f:
                     seen_f.add(fl_c)
                     req_floors.append(fl_c)
     if not req_floors:
-        req_floors = list(FLOOR_COLUMNS)
+        req_floors = list(AUDIT_FLOOR_COLUMNS)
 
     audit_df = read_ws_df(SHEET_AUDIT, AUDIT_COLUMNS)
     y_rows = (

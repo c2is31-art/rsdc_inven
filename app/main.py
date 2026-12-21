@@ -77,11 +77,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.11"
-APP_UPDATED_AT = "2026-12-21 11:05 KST"
+APP_VERSION = "v5.0.12"
+APP_UPDATED_AT = "2026-12-21 21:30 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
-app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.11")
+app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.12")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

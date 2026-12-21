@@ -8,7 +8,9 @@
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
-  const AUDIT_FLOORS = ["2F", "6F", "7F", "바자관"];
+  const DEFAULT_AUDIT_FLOORS = ["2F", "5층 창고", "7F"];
+  const DEFAULT_STOCK_FLOORS = ["2F", "5층 창고", "6F", "7F", "바자관"];
+  let AUDIT_FLOORS = [...DEFAULT_AUDIT_FLOORS];
   const GENERIC_NAMES = new Set(["마감조교", "현장조교", "현장신고", "현장담당", "조교", "직원", "qr현장신고", "관리자"]);
   const REASON_TAGS = ["행사 대량 사용", "타 층 이동", "파손/폐기"];
   const FLOOR_TILES = ["2F", "3F", "4F", "5F", "6F", "7F", "별관"];
@@ -30,6 +32,8 @@
     staffNames: [],
     authModalNameOnly: false,
     auditItems: [],
+    auditFloors: [...DEFAULT_AUDIT_FLOORS],
+    stockFloors: [...DEFAULT_STOCK_FLOORS],
     submittedFloors: {},
     activeAuditFloor: "2F",
     draftValues: {}, // key -> { boxes, pieces, confirmed, reasonTag, transferTo, transferQty }
@@ -413,6 +417,13 @@
     state.today = data.today;
     state.authenticated = Boolean(data.authenticated);
     state.auditItems = data.audit_items || [];
+    state.auditFloors = (Array.isArray(data.audit_floors) && data.audit_floors.length)
+      ? data.audit_floors
+      : ((Array.isArray(data.floors) && data.floors.length) ? data.floors : [...DEFAULT_AUDIT_FLOORS]);
+    AUDIT_FLOORS = [...state.auditFloors];
+    state.stockFloors = (Array.isArray(data.stock_floors) && data.stock_floors.length)
+      ? data.stock_floors
+      : [...DEFAULT_STOCK_FLOORS];
     state.submittedFloors = data.submitted_floors || {};
     state.stockItems = data.stock_items || [];
     state.tickets = data.tickets || [];
@@ -438,6 +449,9 @@
     }
 
     const hadDraft = restoreDraftIfPresent();
+    if (!state.auditFloors.includes(state.activeAuditFloor)) {
+      state.activeAuditFloor = state.auditFloors[0] || "2F";
+    }
     updateAuthHeaderUI();
     renderAll();
 
@@ -509,7 +523,7 @@
   // ---------------------------------------------------------------------------
   function computeAuditStats() {
     const byFloor = {};
-    const floors = ["2F", "6F", "7F", "바자관"];
+    const floors = state.auditFloors && state.auditFloors.length ? state.auditFloors : DEFAULT_AUDIT_FLOORS;
     floors.forEach((f) => (byFloor[f] = { total: 0, confirmed: 0 }));
 
     let totalAll = 0;
@@ -537,8 +551,10 @@
     fill.classList.toggle("done", totalAll > 0 && confAll === totalAll);
 
     const chipsEl = $("auditFloorChips");
+    const floors = state.auditFloors && state.auditFloors.length ? state.auditFloors : DEFAULT_AUDIT_FLOORS;
+    chipsEl.style.gridTemplateColumns = `repeat(${Math.max(1, floors.length)}, 1fr)`;
     chipsEl.innerHTML = "";
-    ["2F", "6F", "7F", "바자관"].forEach((fl) => {
+    floors.forEach((fl) => {
       const st = byFloor[fl] || { total: 0, confirmed: 0 };
       const done = st.total > 0 && st.confirmed === st.total;
       const btn = document.createElement("button");
@@ -851,7 +867,7 @@
     recordRecentName(auditor);
     const submitBody = {
       auditor_name: auditor,
-      target_floors: ["2F", "6F", "7F", "바자관"],
+      target_floors: [...(state.auditFloors && state.auditFloors.length ? state.auditFloors : DEFAULT_AUDIT_FLOORS)],
       entries,
     };
     try {
@@ -1330,8 +1346,9 @@
       return;
     }
 
-    const floors = ["전체", "2F", "6F", "7F", "바자관"];
-    chips.style.gridTemplateColumns = `repeat(${floors.length}, 1fr)`;
+    const floors = ["전체", ...(state.stockFloors && state.stockFloors.length ? state.stockFloors : DEFAULT_STOCK_FLOORS)];
+    const stockColForFloor = (fl) => (String(fl || "").replace(/\s+/g, "") === "5층창고" ? "5층창고_재고" : `${fl}_재고`);
+    chips.style.gridTemplateColumns = floors.length > 4 ? "repeat(3, 1fr)" : `repeat(${floors.length}, 1fr)`;
     chips.innerHTML = floors
       .map((f) => `<button type="button" class="floor-chip ${state.activeStockFloor === f ? "active" : ""}" data-sf="${f}">${f}</button>`)
       .join("");
@@ -1353,7 +1370,7 @@
         return false;
       }
       if (state.activeStockFloor !== "전체") {
-        const col = `${state.activeStockFloor}_재고`;
+        const col = stockColForFloor(state.activeStockFloor);
         return (Number(it[col]) || 0) > 0 || !it.부족여부;
       }
       return true;
@@ -1369,7 +1386,7 @@
         const floorVal =
           state.activeStockFloor === "전체"
             ? it.포맷수량
-            : `${state.activeStockFloor} ${it[`${state.activeStockFloor}_재고`] || 0}${it.낱개_단위명} (전체 ${it.포맷수량})`;
+            : `${state.activeStockFloor} ${it[stockColForFloor(state.activeStockFloor)] || 0}${it.낱개_단위명} (전체 ${it.포맷수량})`;
         return `
           <div class="stock-row-card ${it.부족여부 ? "low" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">

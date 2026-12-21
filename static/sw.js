@@ -1,8 +1,8 @@
-const CACHE_NAME = "rsdc-inven-v5.0.11";
+const CACHE_NAME = "rsdc-inven-v5.0.12";
 const APP_SHELL = [
   "/",
-  "/static/styles.css?v=5.0.11",
-  "/static/app.js?v=5.0.11",
+  "/static/styles.css?v=5.0.12",
+  "/static/app.js?v=5.0.12",
   "/manifest.json",
   "/static/icons/icon-192.png"
 ];

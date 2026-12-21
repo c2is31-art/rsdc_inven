@@ -418,6 +418,102 @@ class QuickCheckRegressionTests(unittest.TestCase):
                 self.assertIn(sid, s_map)
                 self.assertTrue(s_map[sid]["completed"])
 
+    def test_daily_audit_floors_exclude_baja_and_6f_include_5f_warehouse(self) -> None:
+        from app import sheets_service
+
+        self.assertEqual(sheets_service.AUDIT_FLOOR_COLUMNS, ["2F", "5층 창고", "7F"])
+        self.assertEqual(
+            sheets_service.parse_audit_target_floors("2F, 5층 창고, 6F, 7F, 바자관"),
+            ["2F", "5층 창고", "7F"],
+        )
+
+        mock_master = pd.DataFrame([
+            {
+                "품목ID": "ITM-TEST-1",
+                "카테고리": "화장실",
+                "품목명": "핸드타월",
+                "보관장소": "5층 창고",
+                "실사_입력단위": "박스+낱개 병행",
+                "박스_단위명": "박스",
+                "낱개_단위명": "팩",
+                "박스당_입수량": 20,
+                "현재고_총낱개환산": 25,
+                "현재고_합계": 25,
+                "2F_재고": 5,
+                "5층창고_재고": 10,
+                "6F_재고": 3,
+                "7F_재고": 7,
+                "바자관_재고": 0,
+                "안전재고_기준": 5,
+                "현장앱_노출": "TRUE",
+                "조교_일일마감실사": "TRUE",
+                "실사_대상층": "2F, 5층 창고, 6F, 7F, 바자관",
+            }
+        ])
+        mock_empty = pd.DataFrame()
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "read_ws_df", side_effect=[mock_master, mock_empty, mock_empty, mock_empty]),
+            patch.object(sheets_service, "load_config_map", return_value={}),
+        ):
+            r_boot = self.client.get("/api/bootstrap?token=test")
+        self.assertEqual(r_boot.status_code, 200)
+        body = r_boot.json()
+        self.assertEqual(body["floors"], ["2F", "5층 창고", "7F"])
+        self.assertEqual(body["audit_floors"], ["2F", "5층 창고", "7F"])
+        audit_floors_seen = [it["floor"] for it in body["audit_items"]]
+        self.assertEqual(audit_floors_seen, ["2F", "5층 창고", "7F"])
+        self.assertNotIn("6F", audit_floors_seen)
+        self.assertNotIn("바자관", audit_floors_seen)
+
+        # 마감실사 제출 시 5층 창고 -> 5층창고_재고 반영 및 6F/바자관 무시 검증
+        saved_sheets = {}
+        def _fake_overwrite(sheet_name, df, cols):
+            saved_sheets[sheet_name] = df.copy()
+            return True, "ok"
+
+        with (
+            patch.object(sheets_service, "read_ws_df", side_effect=[mock_empty, mock_master]),
+            patch.object(sheets_service, "overwrite_ws_df", side_effect=_fake_overwrite),
+            patch.object(sheets_service, "load_config_map", return_value={}),
+            patch.object(sheets_service, "send_dooray_message", return_value=(True, "ok")),
+        ):
+            sub_res = sheets_service.submit_daily_audit_payload(
+                auditor_name="홍길동",
+                target_floors=["5층 창고", "6F", "바자관"],
+                entries=[
+                    {
+                        "floor": "5층 창고",
+                        "품목ID": "ITM-TEST-1",
+                        "품목명": "핸드타월",
+                        "실사_입력단위": "박스+낱개 병행",
+                        "박스당_입수량": 20,
+                        "박스_단위명": "박스",
+                        "낱개_단위명": "팩",
+                        "금일마감_박스": 1,
+                        "금일마감_낱개": 2,
+                        "전일마감수량": 10,
+                        "금일입고량": 0,
+                        "안전재고_기준": 5,
+                    },
+                    {
+                        "floor": "바자관",
+                        "품목ID": "ITM-TEST-1",
+                        "품목명": "핸드타월",
+                        "실사_입력단위": "낱개 전용",
+                        "금일마감_박스": 0,
+                        "금일마감_낱개": 99,
+                        "전일마감수량": 0,
+                        "금일입고량": 0,
+                    },
+                ],
+            )
+        self.assertTrue(sub_res["ok"])
+        self.assertEqual(sub_res["count"], 1)
+        m_saved = saved_sheets[sheets_service.SHEET_MASTER]
+        self.assertEqual(int(m_saved.iloc[0]["5층창고_재고"]), 22)
+        self.assertEqual(int(m_saved.iloc[0]["바자관_재고"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
