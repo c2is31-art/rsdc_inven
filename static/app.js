@@ -2220,17 +2220,18 @@
           const unitRows = uList
             .map((u) => {
               const errCode = extractUnitErrCode(u);
-              const errStyle = errCode
+              const isOffline = Boolean(u.is_offline) || String(u.status || "").includes("연결불가");
+              const errStyle = (errCode || isOffline)
                 ? "background:#FEF2F2;border-left:3px solid #DC2626;padding-left:7px;"
                 : "";
               const errBadge = errCode
                 ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">🚨 ${esc(errCode)}</span>`
-                : "";
+                : (isOffline ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">연결불가</span>` : "");
               const oduTag = u.odu && u.odu !== "-" ? ` · ${esc(u.odu)}` : "";
               return `<div class="hvac-unit-pill" style="${errStyle}">
                 <div style="min-width:0;flex:1;">
                   <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${errBadge}</div>
-                  <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : "#64748B"};">${esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
+                  <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : (isOffline ? "#B91C1C" : "#64748B")};">${isOffline ? "연결불가" : esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0;">
                   ${errCode ? `<button type="button" class="hvac-mini-btn hvac-unit-fault-btn" style="min-height:28px;padding:0 8px;font-size:11px;flex-shrink:0;color:#B91C1C;border-color:#FCA5A5;background:#FEF2F2;" data-id="${esc(u.id)}" data-code="${esc(errCode)}">🔧 수리접수</button>` : ""}

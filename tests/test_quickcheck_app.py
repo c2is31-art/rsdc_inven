@@ -565,6 +565,41 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(err_u["error_guide"]["code"], "E163")
         self.assertIn("EEPROM", err_u["error_guide"]["title"])
 
+    def test_hvac_offline_units_preserved_without_false_error(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-22 22:00:00",
+                "주소_ID": "67F-10",
+                "컨트롤러": "5·6·7층 AC SMART",
+                "층": "6층",
+                "그룹명": "601호",
+                "기기명": "601-1",
+                "기기유형": "실내기",
+                "실외기": "ODU[06]",
+                "전원": "-",
+                "운전모드": "-",
+                "현재온도(°C)": "",
+                "설정온도(°C)": "",
+                "풍량": "-",
+                "잠금": "잠금없음",
+                "상태": "🔴 연결불가 (AC SMART 로그인 인증 실패)",
+            }
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+
+        self.assertEqual(snap["floors"], ["6층"])
+        self.assertEqual(snap["total"], 1)
+        u0 = snap["units"][0]
+        self.assertTrue(u0["is_offline"])
+        self.assertFalse(u0["is_error"])
+        self.assertEqual(snap["groups"][0]["err_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

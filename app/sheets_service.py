@@ -3430,8 +3430,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             except Exception:
                 st_val = None
             st_txt = str(r.get("상태") or "🟢 정상")
-            m_err = re.search(r"오류\(([^)]+)\)", st_txt)
-            err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
+            is_offline = "연결불가" in st_txt
+            m_err = re.search(r"오류\(([^)]+)\)", st_txt) if not is_offline else None
+            err_code = m_err.group(1).strip() if m_err else ("오류" if (not is_offline and "오류" in st_txt) else "")
             u_type = str(r.get("기기유형") or "실내기")
             u_item = {
                 "id": uid,
@@ -3448,7 +3449,8 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "fan": str(r.get("풍량") or "-"),
                 "lock": str(r.get("잠금") or ""),
                 "status": st_txt,
-                "is_error": bool(err_code),
+                "is_offline": is_offline,
+                "is_error": bool(err_code) and (not is_offline),
                 "error_code": err_code,
             }
             if err_code:
@@ -3463,8 +3465,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             if not uid or _is_excluded_hvac_unit(uid, uname):
                 continue
             st_txt = str(u.get("상태") or "🟢 정상")
-            m_err = re.search(r"오류\(([^)]+)\)", st_txt)
-            err_code = m_err.group(1).strip() if m_err else ("오류" if "오류" in st_txt else "")
+            is_offline = "연결불가" in st_txt
+            m_err = re.search(r"오류\(([^)]+)\)", st_txt) if not is_offline else None
+            err_code = m_err.group(1).strip() if m_err else ("오류" if (not is_offline and "오류" in st_txt) else "")
             u_type = str(u.get("기기유형") or "실내기")
             u_item = {
                 "id": uid,
@@ -3481,7 +3484,8 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "fan": str(u.get("풍량") or "-"),
                 "lock": str(u.get("잠금") or ""),
                 "status": st_txt,
-                "is_error": bool(err_code),
+                "is_offline": is_offline,
+                "is_error": bool(err_code) and (not is_offline),
                 "error_code": err_code,
             }
             if err_code:
