@@ -514,6 +514,57 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(int(m_saved.iloc[0]["5층창고_재고"]), 22)
         self.assertEqual(int(m_saved.iloc[0]["바자관_재고"]), 0)
 
+    def test_hvac_snapshot_supports_3f_4f_samsung_dms2_units(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-22 21:25:00",
+                "주소_ID": "34F-11.00.00",
+                "컨트롤러": "3·4층 삼성 DMS2",
+                "층": "3층",
+                "그룹명": "3층 로비·사무실",
+                "기기명": "담임사무실1",
+                "기기유형": "실내기",
+                "실외기": "DMS-11.00",
+                "전원": "OFF",
+                "운전모드": "난방",
+                "현재온도(°C)": "18.2",
+                "설정온도(°C)": "24.0",
+                "풍량": "자동",
+                "잠금": "잠금없음",
+                "상태": "🔴 오류(E163)",
+            },
+            {
+                "갱신일시": "2026-12-22 21:25:00",
+                "주소_ID": "34F-11.06.09",
+                "컨트롤러": "3·4층 삼성 DMS2",
+                "층": "4층",
+                "그룹명": "4-3관",
+                "기기명": "4-3관 BC열 앞",
+                "기기유형": "실내기",
+                "실외기": "DMS-11.06",
+                "전원": "ON",
+                "운전모드": "난방",
+                "현재온도(°C)": "23.5",
+                "설정온도(°C)": "24.0",
+                "풍량": "약",
+                "잠금": "잠금없음",
+                "상태": "🟢 정상",
+            },
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+
+        self.assertEqual(snap["floors"], ["3층", "4층"])
+        self.assertEqual(snap["total"], 2)
+        err_u = [u for u in snap["units"] if u["id"] == "34F-11.00.00"][0]
+        self.assertEqual(err_u["error_guide"]["code"], "E163")
+        self.assertIn("EEPROM", err_u["error_guide"]["title"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

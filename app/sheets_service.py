@@ -3068,7 +3068,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         r_hmap = {}
     for it in matched:
         rk_raw = str(it.get("강의실_표준") or it.get("강의실") or "").strip()
-        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", rk_raw)
+        m_rm = re.search(r"(?<!\d)(20[1-4]|40[1-2]|60[1-3]|70[1-4])(?!\d)", rk_raw)
         if m_rm and "별관" not in rk_raw:
             rm_key = f"{m_rm.group(1)}호"
             if rm_key in r_hmap:
@@ -3309,19 +3309,35 @@ LG_HVAC_ERROR_GUIDE: Dict[str, Dict[str, str]] = {
     "CH91": {"title": "중앙제어기 통신·연동 오류", "cause": "중앙제어기(ACP/AC Manager) 통신 단선·주소 충돌", "first_check": "중앙제어기 통신선/전원 재기동 및 현장 단독 운전 점검", "triage": "지속 시 LG A/S·네트워크 점검", "urgency": "P2 (3일 이내)"},
 }
 
+SAMSUNG_DMS_ERROR_GUIDE: Dict[str, Dict[str, str]] = {
+    "E101": {"title": "삼성 실내기 ↔ 실외기 통신 불량", "cause": "실내기·실외기 통신선 단선·접촉 불량 또는 실외기 차단 상태", "first_check": "동일 ODU 동시 발생 여부 확인 및 실외기 차단기 5분 리셋", "triage": "재발 시 삼성 A/S(1588-3366) 접수", "urgency": "P1 (당일·24시간 내)"},
+    "E102": {"title": "삼성 실내기 ↔ 실외기 통신 시간초과", "cause": "실내외기 간 응답 지연·통신 노이즈", "first_check": "전용 차단기 5분 리셋 후 재인식 확인", "triage": "재발 시 삼성 A/S(1588-3366) 접수", "urgency": "P1 (당일·24시간 내)"},
+    "E153": {"title": "삼성 실내기 드레인 플로트(만수) 감지", "cause": "드레인 펌프 이상 또는 배수관 막힘으로 만수 감지 정지", "first_check": "즉시 전원 OFF 유지 및 천장 누수 여부 확인", "triage": "즉시 전원 OFF 후 삼성 A/S·설비 긴급 접수", "urgency": "P0 (즉시·2시간 내)"},
+    "E154": {"title": "삼성 실내기 팬 모터 회전/구속 이상", "cause": "송풍 팬 구속·이물질 걸림 또는 팬 모터/기판 이상", "first_check": "흡입 그릴·필터 확인 후 전용 차단기 5분 리셋", "triage": "재발 시 삼성 A/S(1588-3366) 접수", "urgency": "P1 (당일·24시간 내)"},
+    "E163": {"title": "삼성 실내기 EEPROM 옵션 설정 오류", "cause": "실내기 PCB 옵션코드 미설정·손상 또는 순간 정전 영향", "first_check": "전용 차단기 5분 차단 후 재투입 확인", "triage": "지속 시 삼성 A/S(1588-3366) 접수 (옵션코드 재입력)", "urgency": "P1 (당일·24시간 내)"},
+}
+
 
 def get_hvac_error_guide(error_code: str, unit_type: str = "실내기") -> Optional[Dict[str, str]]:
     raw = str(error_code or "").strip()
     if not raw:
         return None
     s = re.sub(r"[^A-Za-z0-9]", "", raw).upper()
-    norm = f"CH{int(s):02d}" if s.isdigit() and len(s) <= 2 else (f"CH{s}" if s.isdigit() else s)
+    if s.isdigit():
+        norm = f"E{s}" if len(s) >= 3 else f"CH{int(s):02d}"
+    else:
+        norm = s
     m_ec = re.match(r"^(?:CH|E)(\d+)$", norm)
     if m_ec:
         num = m_ec.group(1)
-        norm = f"CH{int(num):02d}" if len(num) <= 2 else f"CH{num}"
+        if len(num) >= 3 and norm.startswith("E"):
+            norm = f"E{num}"
+        else:
+            norm = f"CH{int(num):02d}" if len(num) <= 2 else f"CH{num}"
     if norm in LG_HVAC_ERROR_GUIDE:
         return {"code": norm, **LG_HVAC_ERROR_GUIDE[norm]}
+    if norm in SAMSUNG_DMS_ERROR_GUIDE:
+        return {"code": norm, **SAMSUNG_DMS_ERROR_GUIDE[norm]}
     num_m = re.search(r"(\d+)", norm)
     n_val = int(num_m.group(1)) if num_m else -1
     if str(unit_type) == "전열교환기":
@@ -3330,7 +3346,16 @@ def get_hvac_error_guide(error_code: str, unit_type: str = "실내기") -> Optio
         return {"code": norm, "title": f"실내기 센서·드레인·통신 계열 이상 ({norm})", "cause": "실내기 센서·리모컨 통신·드레인 계통 이상", "first_check": "차단기 5분 리셋 및 천장 누수 여부 우선 확인", "triage": "재발 시 LG A/S 접수", "urgency": "P1 (당일·24시간 내)"}
     if 20 <= n_val <= 39:
         return {"code": norm, "title": f"실외기 압축기·과전류·냉매 압력 보호 ({norm})", "cause": "Multi V 실외기 인버터 과전류 또는 고·저압 보호 정지", "first_check": "실외기실 루버·환기창 개방 확인 후 5분 리셋", "triage": "재발 시 LG A/S 접수 (압축기/냉매)", "urgency": "P1 (당일·24시간 내)"}
-    return {"code": norm or raw, "title": f"시스템 공조 에러 ({norm or raw})", "cause": "LG 중앙제어기에서 이상 상태 코드가 감지되었습니다.", "first_check": "동일 구역 다른 기기 정상 여부 확인 후 5분 리셋", "triage": "지속 시 고장신고 접수 및 LG A/S 의뢰", "urgency": "P1 (당일·24시간 내)"}
+    if "DMS" in str(raw).upper() or norm.startswith("E"):
+        return {
+            "code": norm or raw,
+            "title": f"삼성 DMS2 기기·통신 이상 ({norm or raw})",
+            "cause": "3·4층 삼성 DMS2(DVM) 실내기 통신 두절, 전원 차단 또는 기기 이상 상태가 감지되었습니다.",
+            "first_check": "해당 구역 리모컨 표시 확인 및 전용 차단기 5분 리셋 후 재인식 점검",
+            "triage": "재발 시 삼성 A/S(1588-3366) 점검 접수",
+            "urgency": "P1 (당일·24시간 내)",
+        }
+    return {"code": norm or raw, "title": f"시스템 공조 에러 ({norm or raw})", "cause": "중앙제어기에서 이상 상태 코드가 감지되었습니다.", "first_check": "동일 구역 다른 기기 정상 여부 확인 후 5분 리셋", "triage": "지속 시 고장신고 접수 및 A/S 의뢰", "urgency": "P1 (당일·24시간 내)"}
 
 
 def _get_occupied_classroom_rooms(preheat_margin_min: int = 40) -> Tuple[set, bool]:
@@ -3352,7 +3377,7 @@ def _get_occupied_classroom_rooms(preheat_margin_min: int = 40) -> Tuple[set, bo
         rk_raw = str(r.get("강의실_표준") or r.get("강의실") or "").strip()
         if "별관" in rk_raw:
             continue
-        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", rk_raw)
+        m_rm = re.search(r"(?<!\d)(20[1-4]|40[1-2]|60[1-3]|70[1-4])(?!\d)", rk_raw)
         if not m_rm:
             continue
         st_m, en_m = _parse_lesson_minutes(r.get("수업시간", ""))
@@ -3560,7 +3585,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         nm = str(u.get("name") or "")
         if any(ex in nm for ex in ("복도", "교무", "사무", "화장실")):
             continue
-        m_rm = re.search(r"(?<!\d)(20[1-4]|60[1-3]|70[1-4])(?!\d)", nm)
+        m_rm = re.search(r"(?<!\d)(20[1-4]|40[1-2]|60[1-3]|70[1-4])(?!\d)", nm)
         if m_rm:
             room_buckets.setdefault(f"{m_rm.group(1)}호", []).append(u)
 

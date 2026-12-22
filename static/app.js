@@ -2112,7 +2112,7 @@
     }
 
     const onGroupCount = (data.groups || []).filter((g) => Number(g.on_count || 0) > 0).length;
-    const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "5층", "6층", "7층"];
+    const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "3층", "4층", "5층", "6층", "7층"];
     const floors = ["전체", `🔥 가동중(${onGroupCount})`, ...(totalErrUnits > 0 ? [`🚨 오류(${totalErrUnits})`] : []), ...baseFloors];
     if (state.hvacFloorFilter.startsWith("🚨 오류") && totalErrUnits === 0) state.hvacFloorFilter = "전체";
     if (flChips) {
@@ -2431,7 +2431,7 @@
       .join(", ");
     const suffix = conflicts.length > 3 ? ` 외 ${conflicts.length - 3}대` : "";
     const scopeTxt = useOduScope ? `동일 실외기(${uOdu})` : `동일 구역(${u.group})`;
-    warnEl.textContent = `⚠️ ${scopeTxt} 내 가동 중인 실내기(${names}${suffix})가 '${oppositeMode}' 운전 중입니다. LG 멀티V 실외기 모드 충돌에 주의하세요.`;
+    warnEl.textContent = `⚠️ ${scopeTxt} 내 가동 중인 실내기(${names}${suffix})가 '${oppositeMode}' 운전 중입니다. 동일 실외기 계통 내 냉방·난방 모드 충돌에 주의하세요.`;
     warnEl.classList.remove("hidden");
   }
 
