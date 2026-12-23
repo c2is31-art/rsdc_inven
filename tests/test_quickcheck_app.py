@@ -698,6 +698,8 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(snap["floors"], ["별관"])
         self.assertEqual(snap["total"], 2)
         self.assertNotIn("601호", snap["room_hvac_map"])
+        vent_u = [u for u in snap["units"] if u["id"] == "ANNEX-V-204"][0]
+        self.assertEqual(vent_u["odu"], "전열교환기")
 
 
 if __name__ == "__main__":

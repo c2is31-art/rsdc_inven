@@ -2410,7 +2410,7 @@
     const oppositeMode = targetMode === "냉방" ? "난방" : "냉방";
     const allUnits = (state.hvacData && state.hvacData.units) || [];
     const uOdu = String(u.odu || "").trim();
-    const useOduScope = Boolean(uOdu && uOdu !== "-" && uOdu !== "VENT");
+    const useOduScope = Boolean(uOdu && uOdu !== "-" && uOdu !== "VENT" && !uOdu.startsWith("전열교환기"));
     const conflicts = allUnits.filter(
       (s) =>
         String(s.id) !== String(u.id) &&
