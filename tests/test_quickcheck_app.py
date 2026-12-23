@@ -650,6 +650,55 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(snap["groups"][0]["vent_total"], 1)
         self.assertEqual(snap["units"][1]["error_guide"]["code"], "CH10")
 
+    def test_hvac_snapshot_annex_does_not_collide_with_main_rooms(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-23 13:55:00",
+                "주소_ID": "ANNEX-I-0",
+                "컨트롤러": "별관 (AC Ez Touch)",
+                "층": "별관",
+                "그룹명": "별관 601호",
+                "기기명": "601-1",
+                "기기유형": "실내기",
+                "실외기": "ODU_00",
+                "전원": "OFF",
+                "운전모드": "난방",
+                "현재온도(°C)": "20.5",
+                "설정온도(°C)": "22.0",
+                "풍량": "약",
+                "잠금": "잠금없음",
+                "상태": "🟢 정상",
+            },
+            {
+                "갱신일시": "2026-12-23 13:55:00",
+                "주소_ID": "ANNEX-V-204",
+                "컨트롤러": "별관 (AC Ez Touch)",
+                "층": "별관",
+                "그룹명": "별관 환기 601호",
+                "기기명": "환601-1",
+                "기기유형": "전열교환기",
+                "실외기": "VENT",
+                "전원": "OFF",
+                "운전모드": "난방",
+                "현재온도(°C)": "19.5",
+                "설정온도(°C)": "18.0",
+                "풍량": "약",
+                "잠금": "잠금없음",
+                "상태": "🟢 정상",
+            },
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+
+        self.assertEqual(snap["floors"], ["별관"])
+        self.assertEqual(snap["total"], 2)
+        self.assertNotIn("601호", snap["room_hvac_map"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3586,6 +3586,8 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
     for u in units:
         if u["unit_type"] != "실내기":
             continue
+        if "별관" in str(u.get("floor") or "") or "별관" in str(u.get("group") or "") or str(u.get("id") or "").startswith("ANNEX-"):
+            continue
         nm = str(u.get("name") or "")
         if any(ex in nm for ex in ("복도", "교무", "사무", "화장실")):
             continue

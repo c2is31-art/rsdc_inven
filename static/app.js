@@ -2112,7 +2112,7 @@
     }
 
     const onGroupCount = (data.groups || []).filter((g) => Number(g.on_count || 0) > 0).length;
-    const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "3층", "4층", "5층", "6층", "7층"];
+    const baseFloors = (data.floors && data.floors.length) ? data.floors : ["2층", "3층", "4층", "5층", "6층", "7층", "별관"];
     const floors = ["전체", `🔥 가동중(${onGroupCount})`, ...(totalErrUnits > 0 ? [`🚨 오류(${totalErrUnits})`] : []), ...baseFloors];
     if (state.hvacFloorFilter.startsWith("🚨 오류") && totalErrUnits === 0) state.hvacFloorFilter = "전체";
     if (flChips) {
