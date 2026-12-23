@@ -9,7 +9,7 @@
   <title>러셀대치 퀵체크</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=5.0.17" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.0.18" />
 </head>
 <body>
   <header class="app-header">
@@ -17,7 +17,7 @@
       <span class="brand-badge">RSDC</span>
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.17 · 2026-12-23 18:30 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.18 · 2026-12-23 23:02 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -456,7 +456,7 @@
       </div>
       <div id="setupBaseRuleBox" class="setup-rule-box"></div>
       <div id="setupQuickHvacWrap" class="hidden" style="margin-bottom:8px;">
-        <button type="button" id="btnSetupQuickHvacOn" class="hvac-mini-btn on" style="width:100%;min-height:36px;">❄️ 이 강의실 에어컨 예냉 ON (특이사항 반영)</button>
+        <button type="button" id="btnSetupQuickHvacOn" class="hvac-mini-btn on" style="width:100%;min-height:36px;">❄️ 이 강의실 실내기 예냉 ON</button>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 6px;">
         <span style="font-size:12px;font-weight:800;color:#0F172A;">📋 세팅 품목 · 특이사항 확인</span>
@@ -466,13 +466,14 @@
       <label class="field-label" for="setupMemoInput" style="margin-top:8px;">조교 인계 · 특이메모 (선택)</label>
       <input id="setupMemoInput" type="text" class="text-input" placeholder="예: 레노버 1번 설치 · 마이크 배터리 교체 완료" />
       <div id="setupStatusNote" style="font-size:11.5px;color:#059669;font-weight:700;margin-top:6px;"></div>
-      <div style="display:flex;gap:8px;margin-top:10px;">
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
         <button type="button" id="btnSetupUndo" class="btn-secondary hidden" style="flex:0 0 auto;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;padding:0 12px;">↩️ 완료취소</button>
-        <button type="button" id="btnSetupSaveDone" class="btn-primary" style="flex:1;">✅ 수업세팅 완료 저장</button>
+        <button type="button" id="btnSetupSaveDone" class="btn-primary" style="flex:1;min-width:130px;">✅ 수업세팅 완료 저장</button>
+        <button type="button" id="btnSetupSaveAndHvacOn" class="hvac-mini-btn on hidden" style="flex:1;min-width:140px;min-height:42px;">✅ 완료 + 실내기 ON</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=5.0.17"></script>
+  <script src="/static/app.js?v=5.0.18"></script>
 </body>
 </html>

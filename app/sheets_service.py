@@ -1334,7 +1334,7 @@ def submit_daily_audit_payload(
         dst_col = FLOOR_LABEL_TO_COL[dst_fl]
         cur_m.at[idx_m, dst_col] = max(0, to_int(cur_m.at[idx_m, dst_col], 0)) + add_q
         pack_q = max(1, to_int(cur_m.at[idx_m, "박스당_입수량"], 1))
-        tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in FLOOR_COLUMNS)
+        tot_q = sum(max(0, to_int(cur_m.at[idx_m, FLOOR_LABEL_TO_COL[f]], 0)) for f in STOCK_FLOOR_COLUMNS)
         tb, tr = decompose_pieces(tot_q, pack_q)
         cur_m.at[idx_m, "현재고_박스"] = tb
         cur_m.at[idx_m, "현재고_잔여낱개"] = tr
@@ -1351,11 +1351,36 @@ def submit_daily_audit_payload(
     ok_a, msg_a = overwrite_ws_df(SHEET_AUDIT, merged_a, AUDIT_COLUMNS)
     ok_m, msg_m = overwrite_ws_df(SHEET_MASTER, cur_m, MASTER_COLUMNS)
 
-    low_m = cur_m[cur_m["현재고_합계"].apply(to_int) < cur_m["안전재고_기준"].apply(to_int)] if not cur_m.empty else pd.DataFrame()
+    initialized_names = set()
+    if not cur_m.empty:
+        for _, lr in cur_m.iterrows():
+            if to_int(lr.get("현재고_합계"), 0) > 0:
+                initialized_names.add(normalize_battery_name(lr.get("품목명", "")))
+    if not merged_a.empty and "품목명" in merged_a.columns:
+        for _, ar in merged_a.iterrows():
+            if to_int(ar.get("금일마감수량"), 0) > 0 or to_int(ar.get("전일마감수량"), 0) > 0 or to_int(ar.get("금일입고량"), 0) > 0:
+                initialized_names.add(normalize_battery_name(ar.get("품목명", "")))
+    try:
+        chk_l = read_ws_df(SHEET_LEDGER, LEDGER_COLUMNS)
+        if chk_l is not None and not chk_l.empty and "품목명" in chk_l.columns:
+            for nm_l in chk_l["품목명"].astype(str).tolist():
+                bn = normalize_battery_name(nm_l)
+                if bn:
+                    initialized_names.add(bn)
+    except Exception:
+        pass
+
+    below_all = cur_m[cur_m["현재고_합계"].apply(to_int) < cur_m["안전재고_기준"].apply(to_int)] if not cur_m.empty else pd.DataFrame()
+    low_m = below_all[below_all["품목명"].astype(str).map(normalize_battery_name).isin(initialized_names)] if not below_all.empty else pd.DataFrame()
+    uninit_zero_cnt = max(0, len(below_all) - len(low_m))
     low_lines = [
         f"- **{lr['품목명']}**: 현재고 `{to_int(lr['현재고_합계'])}` < 안전기준 `{to_int(lr['안전재고_기준'])}` (보관: {lr.get('보관장소', DEFAULT_STORAGE_LOCATION)})"
         for _, lr in low_m.iterrows()
-    ] or ["- 안전재고 미만 품목 없음"]
+    ]
+    if uninit_zero_cnt > 0:
+        low_lines.append(f"- 📦 초기 실재고 미입력 `{uninit_zero_cnt}종` (기초재고 세팅 시 부족 감시 시작)")
+    if not low_lines:
+        low_lines = ["- 안전재고 미만 품목 없음"]
 
     floors_label = ", ".join(clean_floors)
     cfg_dl = load_config_map()
@@ -1370,13 +1395,19 @@ def submit_daily_audit_payload(
     hvac_on_note = ""
     try:
         h_snap = get_hvac_mobile_snapshot(force_refresh=False)
-        h_on_units = [
+        h_on_indoor = [
             f"{u.get('floor', '')} {u.get('name', '')}"
             for u in (h_snap.get("units") or [])
-            if str(u.get("power") or "").upper() == "ON"
+            if str(u.get("power") or "").upper() == "ON" and str(u.get("unit_type") or "") != "전열교환기"
         ]
-        if h_on_units:
-            hvac_on_note = f"\n- **❄️ 현재 가동중 에어컨 ({len(h_on_units)}대):** {', '.join(h_on_units[:8])}" + (f" 외 {len(h_on_units)-8}대" if len(h_on_units) > 8 else "")
+        h_on_vent_cnt = sum(
+            1 for u in (h_snap.get("units") or [])
+            if str(u.get("power") or "").upper() == "ON" and str(u.get("unit_type") or "") == "전열교환기"
+        )
+        if h_on_indoor:
+            hvac_on_note = f"\n- **❄️ 가동중 실내기 ({len(h_on_indoor)}대):** {', '.join(h_on_indoor[:8])}" + (f" 외 {len(h_on_indoor)-8}대" if len(h_on_indoor) > 8 else "")
+        if h_on_vent_cnt > 0:
+            hvac_on_note += f"\n- **🌬️ 가동중 전열교환기:** `{h_on_vent_cnt}대`"
     except Exception:
         hvac_on_note = ""
 

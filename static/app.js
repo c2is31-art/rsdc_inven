@@ -1795,12 +1795,22 @@
       $("setupBaseRuleBox").innerHTML = baseRules.map((ln) => esc(ln)).join("<br/>");
     }
     const qHvac = $("setupQuickHvacWrap");
+    const hasClassroomHvac = Boolean(clsObj.hvac_info && (clsObj.hvac_info.unit_ids || []).length);
     if (qHvac) {
-      if (sg.needs_hvac_ac && clsObj.hvac_info && (clsObj.hvac_info.unit_ids || []).length) {
+      if (hasClassroomHvac) {
         qHvac.classList.remove("hidden");
+        const qBtn = $("btnSetupQuickHvacOn");
+        if (qBtn) {
+          qBtn.textContent = sg.needs_hvac_ac
+            ? "❄️ 이 강의실 실내기 예냉 ON (요청사항 반영)"
+            : `❄️ ${clsObj.hvac_info.room || room} 실내기 예냉 ON (${clsObj.hvac_info.on_count || 0}/${clsObj.hvac_info.total || 0}대 가동중)`;
+        }
       } else {
         qHvac.classList.add("hidden");
       }
+    }
+    if ($("btnSetupSaveAndHvacOn")) {
+      $("btnSetupSaveAndHvacOn").classList.toggle("hidden", !hasClassroomHvac);
     }
 
     const prevChecked = new Set(Array.isArray(sst.checked_items) ? sst.checked_items : []);
@@ -1831,7 +1841,19 @@
           </label>`;
       }).join("");
 
-      body.innerHTML = baseHtml + spHtml;
+      const isLiveSetupRoom = String(room || "").includes("별관") || String(clsObj.층 || "").includes("별관") || String(clsObj.비고 || "").includes("라이브");
+      const liveCheckHtml = isLiveSetupRoom
+        ? `
+          <label class="setup-check-row is-special">
+            <input type="checkbox" value="sp_live_stream" data-label="🎥 라이브 중계 송출·카메라/음향 사전 점검" ${(isDone && (prevChecked.size === 0 || prevChecked.has("sp_live_stream"))) ? "checked" : ""} />
+            <div style="flex:1;font-size:12px;">
+              <div style="font-weight:800;color:#6D28D9;">🎥 라이브 중계 송출 · 카메라/오디오/모니터 점검</div>
+              <div style="font-size:11px;color:#475569;font-weight:700;">• 별관·라이브 연동 수업 사전 송출 확인</div>
+            </div>
+          </label>`
+        : "";
+
+      body.innerHTML = baseHtml + spHtml + liveCheckHtml;
     }
 
     if ($("setupMemoInput")) $("setupMemoInput").value = sst.memo || "";
@@ -1846,7 +1868,7 @@
     modal.classList.remove("hidden");
   }
 
-  async function submitClassSetupModal(completed) {
+  async function submitClassSetupModal(completed, alsoHvacOn = false) {
     const clsObj = state.setupModalClass;
     if (!clsObj) return;
     const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
@@ -1901,7 +1923,13 @@
       }
       $("classSetupModal")?.classList.add("hidden");
       renderScheduleTab();
-      showToast(resp.message || "✅ 수업세팅 상태 저장 완료");
+      if (completed && alsoHvacOn && clsObj.hvac_info && (clsObj.hvac_info.unit_ids || []).length) {
+        const rmLbl = clsObj.hvac_info.room || clsObj.강의실_표준 || "";
+        await submitHvacControl(clsObj.hvac_info.unit_ids, `${rmLbl} 수업세팅 완료+예냉 ON`, { power: "ON" });
+        showToast("✅ 수업세팅 완료 저장 & 실내기 예냉 ON 전송 완료");
+      } else {
+        showToast(resp.message || "✅ 수업세팅 상태 저장 완료");
+      }
     } catch (err) {
       alert(`❌ 저장 실패: ${err.message}`);
     }
@@ -3151,8 +3179,9 @@
         });
       });
     }
-    if ($("btnSetupSaveDone")) $("btnSetupSaveDone").addEventListener("click", () => submitClassSetupModal(true));
-    if ($("btnSetupUndo")) $("btnSetupUndo").addEventListener("click", () => submitClassSetupModal(false));
+    if ($("btnSetupSaveDone")) $("btnSetupSaveDone").addEventListener("click", () => submitClassSetupModal(true, false));
+    if ($("btnSetupSaveAndHvacOn")) $("btnSetupSaveAndHvacOn").addEventListener("click", () => submitClassSetupModal(true, true));
+    if ($("btnSetupUndo")) $("btnSetupUndo").addEventListener("click", () => submitClassSetupModal(false, false));
     if ($("btnSetupQuickHvacOn")) {
       $("btnSetupQuickHvacOn").addEventListener("click", async () => {
         const cls = state.setupModalClass;

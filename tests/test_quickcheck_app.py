@@ -758,6 +758,53 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("hvacVentModeSel_", app_js)
         self.assertIn("hvacVentFanSel_", app_js)
 
+    def test_setup_modal_one_tap_hvac_live_check_and_uninit_audit_filter(self) -> None:
+        from app import sheets_service
+
+        app_js = (QC_ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        idx_html = (QC_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("btnSetupSaveAndHvacOn", idx_html)
+        self.assertIn("btnSetupSaveAndHvacOn", app_js)
+        self.assertIn("sp_live_stream", app_js)
+
+        ss_src = (QC_ROOT / "app" / "sheets_service.py").read_text(encoding="utf-8")
+        # transfer_adds 후 합산은 5개 층 전체(STOCK_FLOOR_COLUMNS)를 사용해야 함
+        self.assertNotIn("for f in FLOOR_COLUMNS)", ss_src)
+
+        sample_m = pd.DataFrame([
+            {
+                "품목ID": "ITM-001", "카테고리": "강의실", "품목명": "A4용지", "단위": "권",
+                "보관장소": "7층", "실사_입력단위": "박스+낱개 병행", "박스_단위명": "박스",
+                "낱개_단위명": "권", "박스당_입수량": 5, "2F_재고": 0, "5층창고_재고": 0,
+                "6F_재고": 0, "7F_재고": 0, "바자관_재고": 0, "안전재고_기준": 5,
+                "현장앱_노출": True, "조교_일일마감실사": True, "실사_대상층": "5층 창고, 7F",
+            },
+            {
+                "품목ID": "ITM-022", "카테고리": "화장실", "품목명": "요석제거제", "단위": "통",
+                "보관장소": "5층 창고", "실사_입력단위": "낱개 전용", "박스_단위명": "박스",
+                "낱개_단위명": "통", "박스당_입수량": 1, "2F_재고": 0, "5층창고_재고": 0,
+                "6F_재고": 0, "7F_재고": 0, "바자관_재고": 0, "안전재고_기준": 2,
+                "현장앱_노출": True, "조교_일일마감실사": True, "실사_대상층": "5층 창고",
+            },
+        ])
+        sent_payloads = []
+        with (
+            patch.object(sheets_service, "read_ws_df", side_effect=[pd.DataFrame(), sample_m, pd.DataFrame()]),
+            patch.object(sheets_service, "overwrite_ws_df", return_value=(True, "ok")),
+            patch.object(sheets_service, "load_config_map", return_value={"weekday_deadline": "22:30"}),
+            patch.object(sheets_service, "get_hvac_mobile_snapshot", return_value={"units": []}),
+            patch.object(sheets_service, "send_dooray_message", side_effect=lambda **kw: sent_payloads.append(kw) or (True, "ok")),
+        ):
+            res = sheets_service.submit_daily_audit_payload(
+                "조교테스터",
+                ["5층 창고"],
+                [{"floor": "5층 창고", "품목명": "요석제거제", "실사_입력단위": "낱개 전용", "박스당_입수량": 1, "금일마감_박스": 0, "금일마감_낱개": 0, "전일마감수량": 0, "안전재고_기준": 2}],
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(sent_payloads)
+        self.assertIn("초기 실재고 미입력 `2종`", sent_payloads[0]["body"])
+        self.assertNotIn("A4용지**", sent_payloads[0]["body"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
