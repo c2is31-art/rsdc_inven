@@ -600,6 +600,56 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertFalse(u0["is_error"])
         self.assertEqual(snap["groups"][0]["err_count"], 0)
 
+    def test_hvac_snapshot_supports_567f_ac_ez_touch_erv_units(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-23 12:55:00",
+                "주소_ID": "67FE-0",
+                "컨트롤러": "5·6·7층 전열교환기 (AC Ez Touch)",
+                "층": "5층",
+                "그룹명": "5-1관",
+                "기기명": "5층5-1관",
+                "기기유형": "전열교환기",
+                "실외기": "VENT",
+                "전원": "ON",
+                "운전모드": "난방",
+                "현재온도(°C)": "19.5",
+                "설정온도(°C)": "18.0",
+                "풍량": "파워",
+                "잠금": "잠금없음",
+                "상태": "🟢 정상",
+            },
+            {
+                "갱신일시": "2026-12-23 12:55:00",
+                "주소_ID": "67FE-22",
+                "컨트롤러": "5·6·7층 전열교환기 (AC Ez Touch)",
+                "층": "7층",
+                "그룹명": "702호",
+                "기기명": "702호강의실",
+                "기기유형": "전열교환기",
+                "실외기": "VENT",
+                "전원": "ON",
+                "운전모드": "난방",
+                "현재온도(°C)": "17.5",
+                "설정온도(°C)": "18.0",
+                "풍량": "약",
+                "잠금": "잠금없음",
+                "상태": "🔴 오류(10)",
+            },
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+
+        self.assertEqual(snap["floors"], ["5층", "7층"])
+        self.assertEqual(snap["total"], 2)
+        self.assertEqual(snap["groups"][0]["vent_total"], 1)
+        self.assertEqual(snap["units"][1]["error_guide"]["code"], "CH10")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
