@@ -3501,6 +3501,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "group": u["group"],
             "unit_ids": [],
             "indoor_unit_ids": [],
+            "vent_unit_ids": [],
             "odus": [],
             "on_count": 0,
             "off_count": 0,
@@ -3518,6 +3519,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         is_vent_unit = str(u.get("unit_type") or "") == "전열교환기"
         if is_vent_unit:
             g["vent_total"] += 1
+            g["vent_unit_ids"].append(u["id"])
             if u["power"] == "ON":
                 g["vent_on_count"] += 1
         else:

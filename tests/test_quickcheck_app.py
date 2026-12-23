@@ -701,6 +701,63 @@ class QuickCheckRegressionTests(unittest.TestCase):
         vent_u = [u for u in snap["units"] if u["id"] == "ANNEX-V-204"][0]
         self.assertEqual(vent_u["odu"], "전열교환기")
 
+    def test_hvac_snapshot_separates_indoor_and_vent_ids_in_mixed_room(self) -> None:
+        from app import sheets_service
+
+        sample_rows = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-23 18:20:00",
+                "주소_ID": "2F-1",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "2층 201호",
+                "기기명": "201-1",
+                "기기유형": "실내기",
+                "실외기": "odu[00]",
+                "전원": "ON",
+                "운전모드": "난방",
+                "현재온도(°C)": "22.0",
+                "설정온도(°C)": "24.0",
+                "풍량": "중",
+                "잠금": "",
+                "상태": "🟢 정상",
+            },
+            {
+                "갱신일시": "2026-12-23 18:20:00",
+                "주소_ID": "2F-V1",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "2층 201호",
+                "기기명": "201환기-1",
+                "기기유형": "전열교환기",
+                "실외기": "전열교환기",
+                "전원": "OFF",
+                "운전모드": "전열환기",
+                "현재온도(°C)": "21.0",
+                "설정온도(°C)": "22.0",
+                "풍량": "약",
+                "잠금": "",
+                "상태": "🟢 정상",
+            },
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=sample_rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+
+        grp = snap["groups"][0]
+        self.assertEqual(grp["indoor_total"], 1)
+        self.assertEqual(grp["vent_total"], 1)
+        self.assertEqual(grp["indoor_unit_ids"], ["2F-1"])
+        self.assertEqual(grp["vent_unit_ids"], ["2F-V1"])
+
+        app_js = (QC_ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("buildIndoorControls", app_js)
+        self.assertIn("buildVentControls", app_js)
+        self.assertIn("hvacVentModeSel_", app_js)
+        self.assertIn("hvacVentFanSel_", app_js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
