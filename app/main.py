@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -77,7 +77,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.18"
+APP_VERSION = "v5.0.19"
 APP_UPDATED_AT = "2026-12-23 14:02 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
@@ -282,18 +282,36 @@ def serve_sw():
 def serve_uploaded_file(filename: str):
     safe_name = Path(filename).name
     target = sheets_service.UPLOAD_DIR / safe_name
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(str(target))
+    if target.is_file():
+        return FileResponse(str(target), headers={"Cache-Control": "public, max-age=604800"})
+    hydrated = sheets_service.load_photo_from_sheet_store(safe_name)
+    if hydrated is not None:
+        raw_bytes, mime_type = hydrated
+        try:
+            sheets_service.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw_bytes)
+        except Exception:
+            pass
+        return Response(content=raw_bytes, media_type=mime_type, headers={"Cache-Control": "public, max-age=604800"})
+    raise HTTPException(status_code=404, detail="File not found")
 
 
 @app.get("/api/ops-photos/{filename}")
 def serve_ops_hub_photo(filename: str):
     safe_name = Path(filename).name
     target = sheets_service.OPS_PHOTO_DIR / safe_name
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="Ops Hub photo not found")
-    return FileResponse(str(target))
+    if target.is_file():
+        return FileResponse(str(target), headers={"Cache-Control": "public, max-age=604800"})
+    hydrated = sheets_service.load_photo_from_sheet_store(safe_name)
+    if hydrated is not None:
+        raw_bytes, mime_type = hydrated
+        try:
+            sheets_service.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            (sheets_service.UPLOAD_DIR / safe_name).write_bytes(raw_bytes)
+        except Exception:
+            pass
+        return Response(content=raw_bytes, media_type=mime_type, headers={"Cache-Control": "public, max-age=604800"})
+    raise HTTPException(status_code=404, detail="Ops Hub photo not found")
 
 
 @app.post("/api/auth/verify")

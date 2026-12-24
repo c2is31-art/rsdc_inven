@@ -1310,7 +1310,18 @@
       .join("");
 
     box.querySelectorAll(".thumb-img").forEach((img) => {
+      img.addEventListener("error", () => {
+        if (img.dataset.errHandled) return;
+        img.dataset.errHandled = "1";
+        img.style.display = "none";
+        const fb = document.createElement("span");
+        fb.className = "badge badge-progress";
+        fb.style.fontSize = "11px";
+        fb.textContent = "📷 이전 서버 재배포 시 유실된 사진 (신규 접수는 영구보존)";
+        img.parentElement && img.parentElement.appendChild(fb);
+      });
       img.addEventListener("click", () => {
+        if (img.dataset.errHandled) return;
         $("photoModalImg").src = img.dataset.full;
         $("photoModal").classList.remove("hidden");
       });

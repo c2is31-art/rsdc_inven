@@ -805,6 +805,68 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("초기 실재고 미입력 `2종`", sent_payloads[0]["body"])
         self.assertNotIn("A4용지**", sent_payloads[0]["body"])
 
+    def test_ticket_photo_persists_to_sheet_store_and_hydrates_after_wipe(self) -> None:
+        from PIL import Image
+        import io as _io
+        import tempfile
+        from unittest.mock import MagicMock
+        from app import sheets_service
+
+        # 1) 테스트 JPEG 생성
+        im = Image.new("RGB", (1200, 900), color=(40, 120, 210))
+        buf = _io.BytesIO()
+        im.save(buf, format="JPEG", quality=92)
+        raw_jpg = buf.getvalue()
+
+        fake_rows: list[list[str]] = [list(sheets_service.TICKET_PHOTO_COLUMNS)]
+
+        class _FakeWS:
+            def get_all_values(self):
+                return fake_rows
+
+            def update(self, values, value_input_option=None):
+                fake_rows.clear()
+                fake_rows.extend(values)
+
+            def append_row(self, row, value_input_option=None):
+                fake_rows.append(row)
+
+        fake_ws = _FakeWS()
+        fake_sh = MagicMock()
+        fake_sh.worksheet.return_value = fake_ws
+        fake_drive = MagicMock()
+        fake_drive.files.return_value.create.return_value.execute.side_effect = RuntimeError("storageQuotaExceeded")
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_up = Path(tmpd) / "uploads"
+            tmp_ops = Path(tmpd) / "ops_photos"
+            sheets_service._PHOTO_MEM_CACHE.clear()
+            with (
+                patch.object(sheets_service, "UPLOAD_DIR", tmp_up),
+                patch.object(sheets_service, "OPS_PHOTO_DIR", tmp_ops),
+                patch.object(sheets_service, "get_google_bundle", return_value={"sh": fake_sh, "drive": fake_drive}),
+                patch.object(sheets_service, "load_config_map", return_value={}),
+            ):
+                url = sheets_service.save_uploaded_photo(raw_jpg, "fault.jpg", prefix="fault")
+                self.assertTrue(url.startswith("/api/uploads/fault_"))
+                fname = url.rsplit("/", 1)[-1]
+                self.assertTrue((tmp_up / fname).is_file())
+                self.assertEqual(len(fake_rows), 2)
+
+                # Render 재배포로 로컬 디스크 + 메모리 캐시가 모두 날아간 상황 시뮬레이션
+                (tmp_up / fname).unlink()
+                sheets_service._PHOTO_MEM_CACHE.clear()
+                self.assertFalse((tmp_up / fname).is_file())
+
+                r_up = self.client.get(url)
+                self.assertEqual(r_up.status_code, 200)
+                self.assertEqual(r_up.headers.get("content-type"), "image/jpeg")
+                self.assertTrue((tmp_up / fname).is_file())
+
+                # Ops Hub 완료사진(/api/ops-photos/...) 역시 동일 시트 DB에서 서빙 가능해야 함
+                r_ops = self.client.get(f"/api/ops-photos/{fname}")
+                self.assertEqual(r_ops.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

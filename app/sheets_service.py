@@ -54,6 +54,7 @@ SHEET_LEDGER = "소모품_입출고원장"
 SHEET_AUDIT = "소모품_일일마감실사"
 SHEET_PURCHASE_REQUESTS = "구매요청_관리대장"
 SHEET_TICKETS = "시설보수_통합티켓"
+SHEET_TICKET_PHOTOS = "시설보수_사진DB"
 SHEET_FACILITY_LEGACY = "facility"
 SHEET_CONFIG = "config"
 SHEET_BIDET_MASTER = "렌탈_비데마스터"
@@ -225,6 +226,12 @@ TICKET_COLUMNS: List[str] = [
     "처리메모", "사진URL", "신고자", "완료일시", "예상_확정비용",
     "현장공개_메모", "완료사진_URL", "최종업데이트일시",
 ]
+TICKET_PHOTO_COLUMNS: List[str] = [
+    "파일명", "MIME", "크기", "등록일시", "청크1", "청크2", "청크3", "청크4", "청크5", "청크6",
+]
+_PHOTO_MEM_CACHE: Dict[str, Tuple[bytes, str]] = {}
+_PHOTO_CHUNK_CHARS: int = 45000
+_PHOTO_MAX_CHUNKS: int = 6
 TEACHER_SETUP_COLUMNS: List[str] = ["과목", "강사명", "특이사항", "갱신일시"]
 CLASS_SETUP_LOG_COLUMNS: List[str] = [
     "세팅ID", "수업일자", "시간대구분", "수업시간", "강의실", "강사명", "과목",
@@ -753,28 +760,115 @@ def send_dooray_message(title: str, body: str, color: str = "#2563EB") -> Tuple[
         return False, str(exc)
 
 
+def _compress_photo_for_sheet(file_bytes: bytes) -> Tuple[bytes, str]:
+    """Google Sheets 셀 용량(6청크·약 200KB 이하)에 맞게 이미지를 안전하게 리사이즈·압축합니다."""
+    if not file_bytes:
+        return b"", "image/jpeg"
+    max_raw = (_PHOTO_CHUNK_CHARS * _PHOTO_MAX_CHUNKS * 3) // 4 - 1024
+    try:
+        from PIL import Image, ImageOps
+
+        orig = Image.open(io.BytesIO(file_bytes))
+        orig = ImageOps.exif_transpose(orig)
+        if orig.mode not in ("RGB", "L"):
+            orig = orig.convert("RGB")
+        best_bytes = file_bytes
+        for dim, qual in ((1000, 74), (800, 66), (640, 56), (480, 48)):
+            work = orig.copy()
+            work.thumbnail((dim, dim))
+            buf = io.BytesIO()
+            work.save(buf, format="JPEG", quality=qual, optimize=True)
+            cand = buf.getvalue()
+            best_bytes = cand
+            if len(cand) <= max_raw:
+                return cand, "image/jpeg"
+        return best_bytes, "image/jpeg"
+    except Exception:
+        return file_bytes, "image/jpeg"
+
+
+def save_photo_to_sheet_store(filename: str, img_bytes: bytes, mime_type: str = "image/jpeg") -> bool:
+    """시설보수 사진을 `시설보수_사진DB` 시트에 Base64 청크로 영구 저장합니다(Render 재배포 휘발 방지)."""
+    safe_name = Path(str(filename or "")).name
+    if not safe_name or not img_bytes:
+        return False
+    _PHOTO_MEM_CACHE[safe_name] = (img_bytes, mime_type)
+    b64_str = base64.b64encode(img_bytes).decode("ascii")
+    if len(b64_str) > _PHOTO_CHUNK_CHARS * _PHOTO_MAX_CHUNKS:
+        return False
+    chunks = [b64_str[i * _PHOTO_CHUNK_CHARS:(i + 1) * _PHOTO_CHUNK_CHARS] for i in range(_PHOTO_MAX_CHUNKS)]
+
+    bundle = get_google_bundle()
+    if not bundle:
+        return False
+    sh = bundle["sh"]
+    try:
+        try:
+            ws = _call_retry(lambda: sh.worksheet(SHEET_TICKET_PHOTOS))
+            vals = _call_retry(lambda: ws.get_all_values())
+            if not vals:
+                _call_retry(lambda: ws.update([TICKET_PHOTO_COLUMNS], value_input_option="USER_ENTERED"))
+        except Exception:
+            ws = _call_retry(lambda: sh.add_worksheet(title=SHEET_TICKET_PHOTOS, rows=500, cols=len(TICKET_PHOTO_COLUMNS) + 2))
+            _call_retry(lambda: ws.update([TICKET_PHOTO_COLUMNS], value_input_option="USER_ENTERED"))
+        row = [safe_name, mime_type, str(len(img_bytes)), kst_now().strftime("%Y-%m-%d %H:%M:%S"), *chunks]
+        _call_retry(lambda: ws.append_row(row, value_input_option="RAW"))
+        return True
+    except Exception:
+        return False
+
+
+def load_photo_from_sheet_store(filename: str) -> Optional[Tuple[bytes, str]]:
+    """`시설보수_사진DB` 시트에서 파일명으로 사진 바이트를 복구합니다."""
+    safe_name = Path(str(filename or "")).name
+    if not safe_name:
+        return None
+    if safe_name in _PHOTO_MEM_CACHE:
+        return _PHOTO_MEM_CACHE[safe_name]
+    bundle = get_google_bundle()
+    if not bundle:
+        return None
+    sh = bundle["sh"]
+    try:
+        ws = _call_retry(lambda: sh.worksheet(SHEET_TICKET_PHOTOS))
+        vals = _call_retry(lambda: ws.get_all_values())
+        if not vals or len(vals) < 2:
+            return None
+        hdr = [str(c).strip() for c in vals[0]]
+        fn_idx = hdr.index("파일명") if "파일명" in hdr else 0
+        mime_idx = hdr.index("MIME") if "MIME" in hdr else 1
+        chunk_indices = [hdr.index(f"청크{k}") for k in range(1, _PHOTO_MAX_CHUNKS + 1) if f"청크{k}" in hdr]
+        if not chunk_indices:
+            chunk_indices = list(range(4, min(len(hdr), 4 + _PHOTO_MAX_CHUNKS)))
+        for row in reversed(vals[1:]):
+            if len(row) <= fn_idx:
+                continue
+            if str(row[fn_idx]).strip() != safe_name:
+                continue
+            mime_v = str(row[mime_idx]).strip() if len(row) > mime_idx and str(row[mime_idx]).strip() else "image/jpeg"
+            b64_joined = "".join(str(row[ci]).strip() for ci in chunk_indices if ci < len(row))
+            if not b64_joined:
+                return None
+            raw_bytes = base64.b64decode(b64_joined)
+            _PHOTO_MEM_CACHE[safe_name] = (raw_bytes, mime_v)
+            return raw_bytes, mime_v
+    except Exception:
+        return None
+    return None
+
+
 def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: str = "field") -> str:
     if not file_bytes:
         return ""
-    img_bytes = file_bytes
-    mime_type = "image/jpeg"
-    try:
-        from PIL import Image
-
-        img = Image.open(io.BytesIO(file_bytes))
-        img.thumbnail((1200, 1200))
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=78, optimize=True)
-        img_bytes = buf.getvalue()
-    except Exception:
-        pass
+    img_bytes, mime_type = _compress_photo_for_sheet(file_bytes)
 
     ts = kst_now().strftime("%Y%m%d_%H%M%S")
     out_name = f"{prefix}_{ts}_{uuid.uuid4().hex[:5]}.jpg"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (UPLOAD_DIR / out_name).write_bytes(img_bytes)
+
+    # Render 컨테이너 재배포/재기동 시에도 사라지지 않도록 Google Sheets 사진DB에 영구 저장
+    save_photo_to_sheet_store(out_name, img_bytes, mime_type)
 
     bundle = get_google_bundle()
     if bundle and bundle.get("drive") is not None:
@@ -787,15 +881,15 @@ def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: 
             )
             if folder_id:
                 meta["parents"] = [folder_id]
-            media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype=mime_type, resumable=False)
-            created = drive.files().create(body=meta, media_body=media, fields="id,webViewLink").execute()
-            fid = str(created.get("id") or "").strip()
-            if fid:
-                try:
-                    drive.permissions().create(fileId=fid, body={"role": "reader", "type": "anyone"}).execute()
-                except Exception:
-                    pass
-                return f"https://drive.google.com/thumbnail?id={fid}&sz=w1200"
+                media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype=mime_type, resumable=False)
+                created = drive.files().create(body=meta, media_body=media, fields="id,webViewLink", supportsAllDrives=True).execute()
+                fid = str(created.get("id") or "").strip()
+                if fid:
+                    try:
+                        drive.permissions().create(fileId=fid, body={"role": "reader", "type": "anyone"}, supportsAllDrives=True).execute()
+                    except Exception:
+                        pass
+                    return f"https://drive.google.com/thumbnail?id={fid}&sz=w1200"
         except Exception:
             pass
 
