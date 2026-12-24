@@ -867,6 +867,15 @@ class QuickCheckRegressionTests(unittest.TestCase):
                 r_ops = self.client.get(f"/api/ops-photos/{fname}")
                 self.assertEqual(r_ops.status_code, 200)
 
+    def test_quickcheck_brand_logo_and_pwa_icons_served(self) -> None:
+        r_html = self.client.get("/")
+        self.assertEqual(r_html.status_code, 200)
+        self.assertIn("quickcheck-logo.png", r_html.text)
+        for p in ("/static/icons/quickcheck-logo.png", "/static/icons/icon-192.png", "/static/icons/icon-512.png"):
+            r_ic = self.client.get(p)
+            self.assertEqual(r_ic.status_code, 200)
+            self.assertGreater(len(r_ic.content), 5000)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

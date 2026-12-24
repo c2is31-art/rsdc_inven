@@ -81,6 +81,16 @@ textarea {
   margin-top: 1px;
 }
 
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
 .brand-badge {
   background: var(--blue);
   color: #fff;
