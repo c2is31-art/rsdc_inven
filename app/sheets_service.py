@@ -32,9 +32,14 @@ except Exception:
 import gspread
 import pandas as pd
 import requests
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2.credentials import Credentials as OAuthCredentials
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
+
+DEFAULT_PERSONAL_DRIVE_FOLDER_ID = "1ZqUEQ4oPyActYjlhlXV2jBXpctqQ-bRZ"
+PERSONAL_DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
 KST = timezone(timedelta(hours=9))
 
@@ -857,6 +862,58 @@ def load_photo_from_sheet_store(filename: str) -> Optional[Tuple[bytes, str]]:
     return None
 
 
+def _build_personal_drive_service() -> Optional[Any]:
+    """개인 Google 계정 OAuth 2.0(5TB) 기반 Drive v3 클라이언트를 반환합니다. 미설정 시 None."""
+    info: Optional[Dict[str, Any]] = None
+    raw_json = os.getenv("GOOGLE_DRIVE_OAUTH_TOKEN_JSON", "").strip()
+    if raw_json.startswith("{"):
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict) and parsed.get("refresh_token") and parsed.get("client_id") and parsed.get("client_secret"):
+                info = parsed
+        except Exception:
+            info = None
+
+    if info is None:
+        cid = os.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_ID", "").strip()
+        csec = os.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_SECRET", "").strip()
+        rtok = os.getenv("GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN", "").strip()
+        if cid and csec and rtok:
+            info = {
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": rtok,
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "scopes": PERSONAL_DRIVE_SCOPES,
+            }
+
+    if info is None:
+        candidates = [
+            DATA_DIR / "gdrive_oauth_token.json",
+            WORKSPACE_ROOT / "academy_ops_hub" / "data" / "gdrive_oauth_token.json",
+            BASE_DIR / "gdrive_oauth_token.json",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                try:
+                    parsed = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict) and parsed.get("refresh_token") and parsed.get("client_id") and parsed.get("client_secret"):
+                        info = parsed
+                        break
+                except Exception:
+                    continue
+
+    if info is None:
+        return None
+    try:
+        creds = OAuthCredentials.from_authorized_user_info(info, scopes=PERSONAL_DRIVE_SCOPES)
+        if not creds.valid and creds.refresh_token:
+            creds.refresh(GoogleAuthRequest())
+        return build("drive", "v3", credentials=creds, cache_discovery=False)
+    except Exception:
+        return None
+
+
 def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: str = "field") -> str:
     if not file_bytes:
         return ""
@@ -870,23 +927,31 @@ def save_uploaded_photo(file_bytes: bytes, filename: str = "photo.jpg", prefix: 
     # Render 컨테이너 재배포/재기동 시에도 사라지지 않도록 Google Sheets 사진DB에 영구 저장
     save_photo_to_sheet_store(out_name, img_bytes, mime_type)
 
-    bundle = get_google_bundle()
-    if bundle and bundle.get("drive") is not None:
+    folder_id = (
+        os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+        or str(load_config_map().get("google_drive_folder_id") or "").strip()
+        or DEFAULT_PERSONAL_DRIVE_FOLDER_ID
+    )
+
+    personal_drive = _build_personal_drive_service()
+    bundle = get_google_bundle() if personal_drive is None else None
+    drive_client = personal_drive or (bundle.get("drive") if bundle else None)
+
+    if drive_client is not None:
         try:
-            drive = bundle["drive"]
             meta: Dict[str, Any] = {"name": out_name}
-            folder_id = (
-                os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
-                or str(load_config_map().get("google_drive_folder_id") or "").strip()
-            )
             if folder_id:
                 meta["parents"] = [folder_id]
                 media = MediaIoBaseUpload(io.BytesIO(img_bytes), mimetype=mime_type, resumable=False)
-                created = drive.files().create(body=meta, media_body=media, fields="id,webViewLink", supportsAllDrives=True).execute()
+                created = drive_client.files().create(
+                    body=meta, media_body=media, fields="id,webViewLink", supportsAllDrives=True
+                ).execute()
                 fid = str(created.get("id") or "").strip()
                 if fid:
                     try:
-                        drive.permissions().create(fileId=fid, body={"role": "reader", "type": "anyone"}, supportsAllDrives=True).execute()
+                        drive_client.permissions().create(
+                            fileId=fid, body={"role": "reader", "type": "anyone"}, supportsAllDrives=True
+                        ).execute()
                     except Exception:
                         pass
                     return f"https://drive.google.com/thumbnail?id={fid}&sz=w1200"

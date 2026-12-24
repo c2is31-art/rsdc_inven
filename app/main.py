@@ -77,8 +77,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.20"
-APP_UPDATED_AT = "2026-12-23 14:02 KST"
+APP_VERSION = "v5.0.21"
+APP_UPDATED_AT = "2026-12-25 01:20 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
 app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.16")

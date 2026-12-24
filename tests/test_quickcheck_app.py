@@ -876,6 +876,71 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertEqual(r_ic.status_code, 200)
             self.assertGreater(len(r_ic.content), 5000)
 
+    def test_personal_drive_oauth_uploads_to_personal_folder(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from app import sheets_service
+
+        class _FakeExec:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def execute(self):
+                return self._payload
+
+        class _FakeFiles:
+            def __init__(self):
+                self.calls = []
+
+            def create(self, **kwargs):
+                self.calls.append(kwargs)
+                return _FakeExec({"id": "drv_oauth_file_999"})
+
+        class _FakePerms:
+            def create(self, **kwargs):
+                return _FakeExec({"id": "anyoneWithLink"})
+
+        class _FakeDrive:
+            def __init__(self):
+                self._files = _FakeFiles()
+                self._perms = _FakePerms()
+
+            def files(self):
+                return self._files
+
+            def permissions(self):
+                return self._perms
+
+        fake_drive = _FakeDrive()
+        fake_creds = SimpleNamespace(valid=True, refresh_token="1//fake_rtok")
+        with tempfile.TemporaryDirectory() as td:
+            tmp_up = Path(td) / "uploads"
+            with (
+                patch.object(sheets_service, "UPLOAD_DIR", tmp_up),
+                patch.object(sheets_service, "save_photo_to_sheet_store", return_value=True),
+                patch.object(sheets_service, "load_config_map", return_value={}),
+                patch.dict(
+                    os.environ,
+                    {
+                        "GOOGLE_DRIVE_OAUTH_CLIENT_ID": "cid.apps.googleusercontent.com",
+                        "GOOGLE_DRIVE_OAUTH_CLIENT_SECRET": "csec",
+                        "GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN": "1//fake_rtok",
+                    },
+                    clear=False,
+                ),
+                patch.object(sheets_service.OAuthCredentials, "from_authorized_user_info", return_value=fake_creds),
+                patch.object(sheets_service, "build", return_value=fake_drive),
+            ):
+                url = sheets_service.save_uploaded_photo(b"\xff\xd8\xff\xe0" + b"\x00" * 64, "test.jpg", prefix="fault")
+                self.assertEqual(url, "https://drive.google.com/thumbnail?id=drv_oauth_file_999&sz=w1200")
+                self.assertEqual(len(fake_drive._files.calls), 1)
+                self.assertEqual(
+                    fake_drive._files.calls[0]["body"]["parents"],
+                    [sheets_service.DEFAULT_PERSONAL_DRIVE_FOLDER_ID],
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
