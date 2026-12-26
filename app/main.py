@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -77,8 +77,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.22"
-APP_UPDATED_AT = "2026-12-26 09:50 KST"
+APP_VERSION = "v5.0.23"
+APP_UPDATED_AT = "2026-12-26 11:00 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
 app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.16")
@@ -260,6 +260,40 @@ def serve_root():
     if not idx.is_file():
         return JSONResponse({"error": "static/index.html not found"}, status_code=404)
     return FileResponse(str(idx), media_type="text/html")
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def serve_privacy_policy():
+    """Google OAuth 동의 화면(브랜딩) 검증용 개인정보처리방침 안내 페이지."""
+    html_body = """<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>러셀대치 Ops Hub · 퀵체크 개인정보처리방침</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 720px; margin: 32px auto; padding: 0 18px; color: #0f172a; line-height: 1.65; }
+    h1 { font-size: 22px; margin-bottom: 6px; }
+    h2 { font-size: 16px; margin-top: 22px; color: #1e3a8a; }
+    .meta { font-size: 13px; color: #475569; margin-bottom: 20px; }
+    .box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 14px 16px; }
+  </style>
+</head>
+<body>
+  <h1>러셀대치 Ops Hub · 퀵체크 개인정보처리방침</h1>
+  <div class="meta">시행일자: 2026-12-26 | 운영 주체: 메가스터디 러셀대치학원 교무기획·총무 운영지원팀</div>
+  <div class="box">
+    본 애플리케이션(<b>러셀대치 Ops Hub / 러셀대치 퀵체크</b>)은 학원 내부 시설·재고·수업 운영 지원을 위한 사내 전용 업무 도구입니다.
+  </div>
+  <h2>1. Google API 연동 범위 및 이용 목적</h2>
+  <p>Google OAuth(<code>https://www.googleapis.com/auth/drive.file</code>) 권한은 학원 현장 시설보수 신고·조치완료 사진 및 자산 이미지를 운영자(<code>c2is31@gmail.com</code>)가 지정한 Google Drive 전용 폴더(<code>러셀대치_현장사진</code>)에 업로드·보관하기 위한 용도로만 사용됩니다.</p>
+  <h2>2. 제3자 제공 및 외부 활용 금지</h2>
+  <p>연동된 Google 계정 정보 및 업로드 파일은 학원 내부 운영 관리 목적 외에 어떠한 제3자에게도 제공, 판매, 공유되거나 광고·AI 학습 목적으로 사용되지 않습니다.</p>
+  <h2>3. 보관 및 문의처</h2>
+  <p>인증 토큰과 현장 사진은 운영 담당자 통제 하에 보관되며, 연동 해제 또는 삭제 요청은 Google 계정 보안 설정에서 즉시 철회하거나 아래 문의처로 연락하실 수 있습니다.<br/>문의 이메일: <b>c2is31@gmail.com</b></p>
+</body>
+</html>"""
+    return HTMLResponse(content=html_body, status_code=200)
 
 
 @app.get("/manifest.json")

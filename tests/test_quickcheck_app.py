@@ -1010,6 +1010,12 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(len(c0["attendance_email_info"]["emails"]), 3)
         self.assertEqual(c1["attendance_email_info"]["emails"], ["johntl6666@naver.com"])
 
+    def test_privacy_policy_route_returns_200(self) -> None:
+        r = self.client.get("/privacy")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("c2is31@gmail.com", r.text)
+        self.assertIn("개인정보처리방침", r.text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
