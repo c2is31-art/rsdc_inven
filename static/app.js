@@ -1578,14 +1578,19 @@
       }
       if (kw) {
         const setupNote = (c.setup_guide && c.setup_guide.raw_note) ? c.setup_guide.raw_note : "";
-        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""} ${setupNote}`.toLowerCase();
+        const attEmailTxt = c.attendance_email_info
+          ? `${c.attendance_email_info.display_emails || ""} ${(c.attendance_email_info.emails || []).join(" ")} ${c.attendance_email_info.note || ""}`
+          : "";
+        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""} ${setupNote} ${attEmailTxt}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
 
     if (summaryEl) {
-      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건)`;
+      const aeSum = data.attendance_email_summary || {};
+      const aeTag = Number(aeSum.linked || 0) > 0 ? ` · 📧 출석부메일 ${aeSum.linked}건` : "";
+      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건${aeTag})`;
     }
     const parkBanner = $("scheduleParkingBanner");
     if (parkBanner) {
@@ -1696,6 +1701,33 @@
                   ${btnHtml}
                 </div>`;
               })()}
+              ${(() => {
+                const ae = c.attendance_email_info;
+                if (!ae) return "";
+                const emList = Array.isArray(ae.emails) ? ae.emails : [];
+                if (!ae.has_email || !emList.length) {
+                  return `<div class="sched-email-box is-missing">
+                    <div class="sched-email-head">
+                      <span>📧 <b>출석부 전송 메일:</b> ${ae.matched ? "시트 공란 (미등록)" : "시트 미등록"}</span>
+                    </div>
+                  </div>`;
+                }
+                const joinedEmails = emList.join(", ");
+                const subjTxt = `${data.target_date_label || data.target_date || ""} ${c.선생님 || ""}T 출석부`;
+                const mailHref = `mailto:${emList.map((x) => encodeURIComponent(x)).join(",")}?subject=${encodeURIComponent(subjTxt)}`;
+                const verTag = ae.version && ae.version !== "2027" ? ` <span style="font-size:10px;color:#64748B;">(${esc(ae.version)})</span>` : "";
+                return `<div class="sched-email-box">
+                  <div class="sched-email-head">
+                    <span>📧 <b>출석부 메일 (${emList.length}건)</b>${verTag}</span>
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="hvac-mini-btn sched-copy-email-btn" style="min-height:24px;padding:0 7px;font-size:10.5px;" data-emails="${esc(joinedEmails)}" data-teacher="${esc(c.선생님 || "")}">📋 복사</button>
+                      <a href="${esc(mailHref)}" class="hvac-mini-btn" style="min-height:24px;padding:0 7px;font-size:10.5px;text-decoration:none;display:inline-flex;align-items:center;">✉️ 메일</a>
+                    </div>
+                  </div>
+                  <div class="sched-email-addr">${esc(ae.display_emails || joinedEmails)}</div>
+                  ${ae.note ? `<div class="sched-email-note">⚠️ ${esc(ae.note)}</div>` : ""}
+                </div>`;
+              })()}
               ${
                 c.hvac_info
                   ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;padding-top:6px;border-top:1px dashed #E2E8F0;font-size:11.5px;">
@@ -1763,6 +1795,29 @@
           if (clsObj) openClassSetupModal(clsObj);
         });
       });
+
+      box.querySelectorAll(".sched-copy-email-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const emailsStr = (btn.dataset.emails || "").trim();
+          const tNm = (btn.dataset.teacher || "").trim();
+          if (!emailsStr) return;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(emailsStr);
+            } else {
+              const ta = document.createElement("textarea");
+              ta.value = emailsStr;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand("copy");
+              document.body.removeChild(ta);
+            }
+            showToast(`📧 ${tNm ? tNm + " " : ""}출석부 메일 복사됨: ${emailsStr}`);
+          } catch {
+            prompt(`${tNm ? tNm + " " : ""}출석부 전송 메일주소 (복사해 주세요)`, emailsStr);
+          }
+        });
+      });
     }
 
     if (emptyBody && data.empty_rooms_by_slot) {
@@ -1804,6 +1859,41 @@
     ];
     if ($("setupBaseRuleBox")) {
       $("setupBaseRuleBox").innerHTML = baseRules.map((ln) => esc(ln)).join("<br/>");
+    }
+    const emailBox = $("setupAttendanceEmailBox");
+    if (emailBox) {
+      const ae = clsObj.attendance_email_info;
+      if (ae && ae.has_email && (ae.emails || []).length) {
+        const joined = ae.emails.join(", ");
+        emailBox.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <b>📧 출석부 전송 메일 (${ae.emails.length}건)</b>
+            <button type="button" id="btnModalCopyAttEmail" class="hvac-mini-btn" style="min-height:24px;padding:0 8px;font-size:10.5px;">📋 복사</button>
+          </div>
+          <div class="sched-email-addr">${esc(ae.display_emails || joined)}</div>
+          ${ae.note ? `<div class="sched-email-note">⚠️ ${esc(ae.note)}</div>` : ""}
+        `;
+        emailBox.classList.remove("hidden");
+        const cpBtn = $("btnModalCopyAttEmail");
+        if (cpBtn) {
+          cpBtn.addEventListener("click", async () => {
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(joined);
+                showToast(`📧 메일 복사됨: ${joined}`);
+              }
+            } catch {
+              prompt("출석부 메일주소", joined);
+            }
+          });
+        }
+      } else if (ae) {
+        emailBox.innerHTML = `📧 <b>출석부 전송 메일:</b> ${ae.matched ? "시트 공란 (미등록)" : "시트 미등록"}`;
+        emailBox.classList.remove("hidden");
+      } else {
+        emailBox.classList.add("hidden");
+        emailBox.innerHTML = "";
+      }
     }
     const qHvac = $("setupQuickHvacWrap");
     const hasClassroomHvac = Boolean(clsObj.hvac_info && (clsObj.hvac_info.unit_ids || []).length);

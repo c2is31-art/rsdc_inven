@@ -941,6 +941,75 @@ class QuickCheckRegressionTests(unittest.TestCase):
                     [sheets_service.DEFAULT_PERSONAL_DRIVE_FOLDER_ID],
                 )
 
+    def test_schedule_today_attaches_attendance_emails_and_aliases(self) -> None:
+        from app import sheets_service
+
+        bundle = sheets_service.load_teacher_attendance_emails(force_refresh=True)
+        recs = bundle.get("records") or []
+        self.assertGreater(len(recs), 70)
+
+        # 별칭(미친국어 -> 이현호), 동명이인 구분(박소현 리아 vs 셀리나), 다중메일+조교, 특이사항, 공란
+        ae_ih = sheets_service.build_teacher_attendance_email_info("이현호(미친국어)", "국어", bundle)
+        self.assertTrue(ae_ih["has_email"])
+        self.assertIn("johntl6666@naver.com", ae_ih["emails"])
+
+        ae_lia = sheets_service.build_teacher_attendance_email_info("박소현(리아)", "영어", bundle)
+        ae_sel = sheets_service.build_teacher_attendance_email_info("박소현(셀리나)", "영어", bundle)
+        self.assertEqual(ae_lia["emails"], ["sohyun0350@gmail.com"])
+        self.assertEqual(ae_sel["emails"], ["selina1263@naver.com"])
+
+        ae_ms = sheets_service.build_teacher_attendance_email_info("이민수", "국어", bundle)
+        self.assertEqual(len(ae_ms["emails"]), 3)
+        self.assertIn("(조교)", ae_ms["display_emails"])
+
+        ae_js = sheets_service.build_teacher_attendance_email_info("조정식", "영어", bundle)
+        self.assertIn("중출전", ae_js["note"])
+
+        ae_team = sheets_service.build_teacher_attendance_email_info("이기상·어준규", "통합사회", bundle)
+        self.assertIn("minwoo7854@naver.com", ae_team["emails"])
+
+        ae_kmc = sheets_service.build_teacher_attendance_email_info("강민철", "국어", bundle)
+        self.assertTrue(ae_kmc["matched"])
+        self.assertFalse(ae_kmc["has_email"])
+
+        fake_rows = [
+            {
+                "날짜": "1/3(토)",
+                "시간대구분": "오전",
+                "수업시간": "09:00-12:00",
+                "과목": "국어",
+                "선생님": "이민수",
+                "강의실": "601",
+                "강의실_표준": "601호",
+                "층": "6층",
+                "비고": "",
+            },
+            {
+                "날짜": "1/3(토)",
+                "시간대구분": "오전",
+                "수업시간": "09:00-12:00",
+                "과목": "국어",
+                "선생님": "이현호(미친국어)",
+                "강의실": "602",
+                "강의실_표준": "602호",
+                "층": "6층",
+                "비고": "",
+            },
+        ]
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "load_signage_schedule_rows", return_value=(fake_rows, "mock", "2026-12-26")),
+            patch.object(sheets_service, "read_ws_df", side_effect=lambda title, cols: pd.DataFrame(columns=cols)),
+            patch.object(sheets_service, "get_hvac_mobile_snapshot", return_value={"room_hvac_map": {}}),
+        ):
+            r = self.client.get("/api/schedule/today?target_date=2027-01-03&token=test")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["attendance_email_summary"]["linked"], 2)
+        c0, c1 = body["classes"][0], body["classes"][1]
+        self.assertEqual(len(c0["attendance_email_info"]["emails"]), 3)
+        self.assertEqual(c1["attendance_email_info"]["emails"], ["johntl6666@naver.com"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

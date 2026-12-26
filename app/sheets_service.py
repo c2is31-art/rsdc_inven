@@ -76,12 +76,21 @@ SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
 SHEET_HVAC_SCHEDULES = "에어컨_예약목록"
 SHEET_TEACHER_SETUP_NOTES = "강사_수업세팅특이사항"
 SHEET_CLASS_SETUP_LOGS = "수업세팅_완료이력"
+SHEET_TEACHER_ATTENDANCE_EMAILS = "강사_출석부메일DB"
 TEACHER_SETUP_SOURCE_SHEET_ID = "1demjrwtCHpj29ByFeDcmrqY15UPtPKPh1P_wNrxjCAY"
+TEACHER_ATTENDANCE_EMAIL_SHEET_ID = "1whLSorJuZFuk4OC7fdF_ESZxWGHqtP8JIfiLf6anALI"
 TEACHER_SETUP_FALLBACK_FILE = BASE_DIR / "app" / "data" / "teacher_setup_notes.json"
+TEACHER_ATTENDANCE_EMAIL_FALLBACK_FILE = BASE_DIR / "app" / "data" / "teacher_attendance_emails.json"
+TEACHER_ATTENDANCE_EMAIL_COLUMNS: List[str] = [
+    "과목", "강사명", "이메일목록", "특이사항", "버전구분", "갱신일시",
+]
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _SETUP_NOTES_LOCK = threading.Lock()
 _SETUP_NOTES_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+_ATTENDANCE_EMAIL_LOCK = threading.Lock()
+_ATTENDANCE_EMAIL_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+_EMAIL_EXTRACT_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 SIGNAGE_GAS_EXEC_URL: str = (
     os.getenv("SIGNAGE_GAS_EXEC_URL", "").strip()
@@ -2653,6 +2662,12 @@ _SETUP_TEACHER_ALIASES: Dict[str, str] = {
     "현자의돌(임수민)": "현돌(임수민)",
     "현돌": "현돌(임수민)",
     "임수민": "현돌(임수민)",
+    "또선생": "또선생",
+    "또선생(송지현)": "또선생",
+    "송지현": "또선생",
+    "이진리": "이지원",
+    "이진리(이지원)": "이지원",
+    "이지원": "이지원",
     "nextus": "nextus",
 }
 
@@ -2872,6 +2887,10 @@ def _resolve_teacher_setup_entries(
     parts = [p.strip() for p in re.split(r"[·,/&]", t_clean) if p.strip()]
     if len(parts) > 1:
         team_hits = _find_by_token(t_clean)
+        if not team_hits:
+            slash_joined = "/".join(parts)
+            dot_joined = "·".join(parts)
+            team_hits = _find_by_token(slash_joined) or _find_by_token(dot_joined)
         if team_hits:
             return team_hits
         merged: List[Dict[str, str]] = []
@@ -3078,6 +3097,308 @@ def _make_class_setup_id(target_date_iso: str, room: str, class_time: str, teach
     raw = f"{d_tok}|{r_tok}|{t_tok}|{n_tok}"
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10].upper()
     return f"SET_{d_tok}_{digest}"
+
+
+def _extract_emails_from_text(text: Any) -> List[str]:
+    emails: List[str] = []
+    for m in _EMAIL_EXTRACT_RE.findall(str(text or "")):
+        ml = m.lower()
+        if ml not in [e.lower() for e in emails]:
+            emails.append(m)
+    return emails
+
+
+def _parse_attendance_email_matrix(values: List[List[Any]], version_tag: str = "2027") -> Dict[str, Any]:
+    """`중출이후 출석부 명단 전달` 시트 탭(`2027 버전(수정중)` / `이메일 주소모음`)을 파싱합니다."""
+    now_s = get_kst_now()
+    global_notice = ""
+    hdr_idx = -1
+    col_subj, col_name, col_email, col_note = 2, 3, 4, 5
+    for i, r in enumerate(values or []):
+        row_s = [str(c).strip() for c in r]
+        joined = " ".join(x for x in row_s if x)
+        if not global_notice and "중간 출석" in joined and "다시 보내기" in joined:
+            global_notice = joined.rstrip("!").strip()
+        for j, cell in enumerate(row_s):
+            if cell in ("선생님", "강사명"):
+                hdr_idx = i
+                col_name = j
+                col_subj = max(0, j - 1)
+                col_email = j + 1
+                col_note = j + 2
+                for k in range(j + 1, len(row_s)):
+                    if "메일" in row_s[k] or "mail" in row_s[k].lower():
+                        col_email = k
+                    elif "특이" in row_s[k] or "비고" in row_s[k]:
+                        col_note = k
+                if col_note <= col_email:
+                    col_note = col_email + 1
+                break
+        if hdr_idx >= 0:
+            break
+
+    if hdr_idx < 0:
+        return {"global_notice": global_notice, "synced_at": now_s, "records": []}
+
+    raw_recs: List[Dict[str, Any]] = []
+    parent_subj, cur_subj = "", ""
+    cur_rec: Optional[Dict[str, Any]] = None
+    for row in values[hdr_idx + 1 :]:
+        s_raw = str(row[col_subj] if len(row) > col_subj else "").strip()
+        name = str(row[col_name] if len(row) > col_name else "").strip()
+        em_raw = str(row[col_email] if len(row) > col_email else "").strip()
+        note_raw = str(row[col_note] if len(row) > col_note else "").strip()
+        if s_raw:
+            if "고1" in s_raw or "고2" in s_raw:
+                cur_subj = f"{parent_subj}({s_raw})" if parent_subj else s_raw
+            else:
+                parent_subj = s_raw
+                cur_subj = s_raw
+        if name:
+            cur_rec = {
+                "과목": cur_subj or parent_subj or "기타",
+                "강사명": name,
+                "raw_email_lines": [em_raw] if em_raw else [],
+                "raw_note_lines": [note_raw] if note_raw else [],
+            }
+            raw_recs.append(cur_rec)
+        elif cur_rec is not None and (em_raw or note_raw):
+            if em_raw:
+                cur_rec["raw_email_lines"].append(em_raw)
+            if note_raw and note_raw not in cur_rec["raw_note_lines"]:
+                cur_rec["raw_note_lines"].append(note_raw)
+
+    records: List[Dict[str, Any]] = []
+    for rec in raw_recs:
+        raw_em_txt = "\n".join(rec["raw_email_lines"]).strip()
+        emails = _extract_emails_from_text(raw_em_txt)
+        note_lines: List[str] = []
+        for nblk in rec["raw_note_lines"]:
+            for ln in str(nblk).splitlines():
+                ls = ln.strip()
+                if ls and ls not in note_lines:
+                    note_lines.append(ls)
+        display_email_lines: List[str] = []
+        for ln in raw_em_txt.splitlines():
+            ls = ln.strip()
+            if not ls:
+                continue
+            if _EMAIL_EXTRACT_RE.search(ls):
+                display_email_lines.append(ls)
+            elif ls not in note_lines:
+                note_lines.append(ls)
+        records.append(
+            {
+                "과목": rec["과목"],
+                "강사명": rec["강사명"],
+                "이메일목록": " / ".join(display_email_lines) if display_email_lines else ", ".join(emails),
+                "이메일리스트": emails,
+                "특이사항": "\n".join(note_lines),
+                "버전구분": version_tag,
+                "갱신일시": now_s,
+            }
+        )
+    return {
+        "global_notice": global_notice,
+        "synced_at": now_s,
+        "records": records,
+    }
+
+
+def _merge_attendance_email_records(
+    primary_records: List[Dict[str, Any]],
+    fallback_records: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    merged = [dict(r) for r in primary_records if str(r.get("강사명") or "").strip()]
+    seen_with_email = {
+        _norm_setup_teacher_key(r.get("강사명"))
+        for r in merged
+        if _extract_emails_from_text(r.get("이메일목록")) or r.get("이메일리스트")
+    }
+    for r in fallback_records:
+        nm = str(r.get("강사명") or "").strip()
+        if not nm:
+            continue
+        k = _norm_setup_teacher_key(nm)
+        emails = r.get("이메일리스트") or _extract_emails_from_text(r.get("이메일목록"))
+        if k not in seen_with_email and emails:
+            item = dict(r)
+            if not item.get("이메일리스트"):
+                item["이메일리스트"] = list(emails)
+            merged.append(item)
+            seen_with_email.add(k)
+    return merged
+
+
+def _load_bundled_attendance_emails() -> Dict[str, Any]:
+    if TEACHER_ATTENDANCE_EMAIL_FALLBACK_FILE.is_file():
+        try:
+            raw = json.loads(TEACHER_ATTENDANCE_EMAIL_FALLBACK_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("records"), list):
+                return raw
+        except Exception:
+            pass
+    return {
+        "source_sheet_id": TEACHER_ATTENDANCE_EMAIL_SHEET_ID,
+        "global_notice": "중간 출석 때 체크한 학생 있으면 출석 반영된 출석부로 메일 다시 보내기",
+        "synced_at": "",
+        "records": [],
+    }
+
+
+def load_teacher_attendance_emails(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    강사별 출석부 전송 메일 주소를 로드합니다.
+    1) 원본 구글 시트(1whLSorJuZFuk4OC7fdF_ESZxWGHqtP8JIfiLf6anALI) 실시간 조회 (공유 허용 시)
+    2) 러셀대치_통합DB › 강사_출석부메일DB 시트/로컬 캐시
+    3) 번들 JSON 폴백(app/data/teacher_attendance_emails.json)
+    """
+    now_ts = time.time()
+    with _ATTENDANCE_EMAIL_LOCK:
+        cached = _ATTENDANCE_EMAIL_CACHE.get("payload")
+        if not force_refresh and cached and (now_ts - float(_ATTENDANCE_EMAIL_CACHE.get("ts") or 0.0) < 180.0):
+            return dict(cached)
+
+    bundled = _load_bundled_attendance_emails()
+    global_notice = str(
+        bundled.get("global_notice") or "중간 출석 때 체크한 학생 있으면 출석 반영된 출석부로 메일 다시 보내기"
+    )
+    synced_at = str(bundled.get("synced_at") or "")
+    records: List[Dict[str, Any]] = []
+    source = "bundled_json"
+
+    # 1) 원본 시트 직접 조회 시도 (서비스 계정 뷰어 공유 시 2027 버전(수정중) + 이메일 주소모음 실시간 동기화)
+    bundle = get_google_bundle()
+    if bundle and bundle.get("gc") is not None and TEACHER_ATTENDANCE_EMAIL_SHEET_ID:
+        try:
+            src_sh = bundle["gc"].open_by_key(TEACHER_ATTENDANCE_EMAIL_SHEET_ID)
+            ws_2027 = None
+            ws_legacy = None
+            for w in src_sh.worksheets():
+                wt = str(getattr(w, "title", "") or "")
+                if "2027" in wt:
+                    ws_2027 = w
+                elif "주소모음" in wt or "이메일" in wt:
+                    ws_legacy = w
+            p_2027 = _parse_attendance_email_matrix(ws_2027.get_all_values(), "2027") if ws_2027 else {"records": []}
+            p_leg = _parse_attendance_email_matrix(ws_legacy.get_all_values(), "주소모음_보완") if ws_legacy else {"records": []}
+            merged_live = _merge_attendance_email_records(p_2027.get("records") or [], p_leg.get("records") or [])
+            if merged_live:
+                records = merged_live
+                global_notice = p_2027.get("global_notice") or p_leg.get("global_notice") or global_notice
+                synced_at = p_2027.get("synced_at") or p_leg.get("synced_at") or get_kst_now()
+                source = "source_gsheet_live"
+                try:
+                    df_rows = [{c: str(r.get(c) or "") for c in TEACHER_ATTENDANCE_EMAIL_COLUMNS} for r in records]
+                    overwrite_ws_df(
+                        SHEET_TEACHER_ATTENDANCE_EMAILS,
+                        pd.DataFrame(df_rows),
+                        TEACHER_ATTENDANCE_EMAIL_COLUMNS,
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            records = []
+
+    # 2) 러셀대치_통합DB › 강사_출석부메일DB 시트/로컬 조회
+    if not records:
+        try:
+            df_e = read_ws_df(SHEET_TEACHER_ATTENDANCE_EMAILS, TEACHER_ATTENDANCE_EMAIL_COLUMNS)
+            if df_e is not None and not df_e.empty:
+                recs_e: List[Dict[str, Any]] = []
+                for _, r in df_e.iterrows():
+                    nm = str(r.get("강사명") or "").strip()
+                    if not nm:
+                        continue
+                    em_txt = str(r.get("이메일목록") or "").strip()
+                    recs_e.append(
+                        {
+                            "과목": str(r.get("과목") or "").strip(),
+                            "강사명": nm,
+                            "이메일목록": em_txt,
+                            "이메일리스트": _extract_emails_from_text(em_txt),
+                            "특이사항": str(r.get("특이사항") or "").strip(),
+                            "버전구분": str(r.get("버전구분") or "2027").strip(),
+                            "갱신일시": str(r.get("갱신일시") or "").strip(),
+                        }
+                    )
+                if recs_e:
+                    records = recs_e
+                    synced_at = str(recs_e[0].get("갱신일시") or synced_at)
+                    source = "ops_db_sheet"
+        except Exception:
+            records = []
+
+    # 3) 번들 JSON 폴백
+    if not records:
+        for r in bundled.get("records") or []:
+            if not isinstance(r, dict) or not str(r.get("강사명") or "").strip():
+                continue
+            item = dict(r)
+            if not isinstance(item.get("이메일리스트"), list):
+                item["이메일리스트"] = _extract_emails_from_text(item.get("이메일목록"))
+            records.append(item)
+        source = "bundled_json"
+
+    payload = {
+        "source": source,
+        "source_sheet_id": TEACHER_ATTENDANCE_EMAIL_SHEET_ID,
+        "global_notice": global_notice,
+        "synced_at": synced_at,
+        "records": records,
+    }
+    with _ATTENDANCE_EMAIL_LOCK:
+        _ATTENDANCE_EMAIL_CACHE["ts"] = now_ts
+        _ATTENDANCE_EMAIL_CACHE["payload"] = payload
+    return dict(payload)
+
+
+def build_teacher_attendance_email_info(
+    teacher_name: str,
+    subject: str,
+    email_bundle: Dict[str, Any],
+) -> Dict[str, Any]:
+    records = list((email_bundle or {}).get("records") or [])
+    matched_entries = _resolve_teacher_setup_entries(teacher_name, subject, records)
+    if not matched_entries:
+        return {
+            "matched": False,
+            "has_email": False,
+            "emails": [],
+            "display_emails": "",
+            "note": "",
+            "version": "",
+        }
+
+    # 2027 버전 우선, 공동강의 등 복수 매칭 시 전체 병합
+    emails: List[str] = []
+    display_parts: List[str] = []
+    note_parts: List[str] = []
+    versions: List[str] = []
+    for e in matched_entries:
+        em_txt = str(e.get("이메일목록") or "").strip()
+        em_list = e.get("이메일리스트") or _extract_emails_from_text(em_txt)
+        for em in em_list:
+            if em.lower() not in [x.lower() for x in emails]:
+                emails.append(em)
+        if em_txt:
+            lbl = str(e.get("강사명") or "").strip()
+            display_parts.append(f"[{lbl}] {em_txt}" if len(matched_entries) > 1 else em_txt)
+        nt = str(e.get("특이사항") or "").strip()
+        if nt and nt not in note_parts:
+            note_parts.append(nt)
+        ver = str(e.get("버전구분") or "").strip()
+        if ver and ver not in versions:
+            versions.append(ver)
+
+    return {
+        "matched": True,
+        "has_email": bool(emails),
+        "emails": emails,
+        "display_emails": " / ".join(display_parts),
+        "note": "\n".join(note_parts),
+        "version": ", ".join(versions),
+    }
 
 
 def load_class_setup_status_map(target_date_iso: str) -> Dict[str, Dict[str, Any]]:
@@ -3376,9 +3697,16 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
     except Exception:
         setup_status_map = {}
 
+    try:
+        att_email_bundle = load_teacher_attendance_emails(force_refresh=force_refresh)
+    except Exception:
+        att_email_bundle = {"source": "unavailable", "global_notice": "", "records": []}
+
     setup_target_cnt = 0
     setup_done_cnt = 0
     setup_special_cnt = 0
+    email_linked_cnt = 0
+    email_missing_cnt = 0
     for it in matched:
         t_name = str(it.get("선생님") or "").strip()
         subj = str(it.get("과목") or "").strip()
@@ -3398,15 +3726,21 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
                 "checked_items": [],
                 "memo": "",
             }
+            email_info = build_teacher_attendance_email_info(t_name, subj, att_email_bundle)
             it["setup_id"] = sid
             it["setup_guide"] = guide
             it["setup_status"] = st_info
+            it["attendance_email_info"] = email_info
             if not is_canceled:
                 setup_target_cnt += 1
                 if guide.get("has_special"):
                     setup_special_cnt += 1
                 if st_info.get("completed"):
                     setup_done_cnt += 1
+                if email_info.get("has_email"):
+                    email_linked_cnt += 1
+                else:
+                    email_missing_cnt += 1
 
     setup_summary = {
         "total": setup_target_cnt,
@@ -3416,6 +3750,14 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "source": setup_bundle.get("source", "bundled_json"),
         "synced_at": setup_bundle.get("synced_at", ""),
         "base_rule_lines": setup_bundle.get("base_rule_lines") or list(DEFAULT_SETUP_RULE_LINES),
+    }
+    attendance_email_summary = {
+        "linked": email_linked_cnt,
+        "missing": email_missing_cnt,
+        "source": att_email_bundle.get("source", "bundled_json"),
+        "synced_at": att_email_bundle.get("synced_at", ""),
+        "global_notice": att_email_bundle.get("global_notice", ""),
+        "source_sheet_id": TEACHER_ATTENDANCE_EMAIL_SHEET_ID,
     }
 
     return {
@@ -3435,6 +3777,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "empty_rooms_by_slot": empty_rooms_by_slot,
         "special_parking_summary": special_parking_summary,
         "setup_summary": setup_summary,
+        "attendance_email_summary": attendance_email_summary,
     }
 
 
