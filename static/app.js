@@ -99,7 +99,7 @@
   }
 
   function getDraftKey() {
-    const d = state.today || new Date().toISOString().slice(0, 10);
+    const d = getTodayKstIso() || state.today;
     return `rsdc_closing_draft_${d}`;
   }
 
@@ -1417,10 +1417,9 @@
   // ---------------------------------------------------------------------------
   // TAB 5: 당일 수업 · 강의실 조회 (직원·조교 전용 · 사이니지 배정표 동기화)
   // ---------------------------------------------------------------------------
-  function getTodayKstIso() {
-    const now = new Date();
-    const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-    const kst = new Date(utc + 9 * 3600000);
+  function getTodayKstIso(nowMs = Date.now()) {
+    // epoch(ms)는 이미 UTC 기준이므로 로컬 오프셋 보정 없이 +9시간만 적용해 KST 날짜 산출
+    const kst = new Date(Number(nowMs) + 9 * 3600000);
     return kst.toISOString().slice(0, 10);
   }
 
@@ -1441,7 +1440,7 @@
       return;
     }
     ensurePortraitsLoaded();
-    const targetD = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || state.today || getTodayKstIso();
+    const targetD = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || getTodayKstIso() || state.today;
     state.scheduleDate = targetD;
     if ($("scheduleDateInput")) $("scheduleDateInput").value = targetD;
 
@@ -3253,8 +3252,10 @@
     if ($("btnSchedPrevDay")) $("btnSchedPrevDay").addEventListener("click", () => shiftScheduleDate(-1));
     if ($("btnSchedToday")) {
       $("btnSchedToday").addEventListener("click", () => {
-        state.scheduleDate = getTodayKstIso();
-        if ($("scheduleDateInput")) $("scheduleDateInput").value = state.scheduleDate;
+        const todayKst = getTodayKstIso();
+        state.today = todayKst;
+        state.scheduleDate = todayKst;
+        if ($("scheduleDateInput")) $("scheduleDateInput").value = todayKst;
         loadTodaySchedule(false);
       });
     }

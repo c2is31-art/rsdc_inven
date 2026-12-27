@@ -1016,6 +1016,18 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("c2is31@gmail.com", r.text)
         self.assertIn("개인정보처리방침", r.text)
 
+    def test_frontend_get_today_kst_iso_before_0900_kst(self) -> None:
+        # 2026-12-27 08:54 KST (= 2026-12-26 23:54 UTC) 시점에 getTimezoneOffset() 이중 보정 없이 2026-12-27이 나와야 함
+        import re
+        from pathlib import Path
+
+        js_txt = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+        m = re.search(r"function getTodayKstIso[\s\S]*?\n  \}", js_txt)
+        self.assertIsNotNone(m)
+        body = m.group(0)
+        self.assertNotIn("getTimezoneOffset", body)
+        self.assertIn("9 * 3600000", body)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
