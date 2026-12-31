@@ -1,11 +1,11 @@
-const CACHE_NAME = "rsdc-inven-v5.0.24";
+const CACHE_NAME = "rsdc-inven-v5.0.27";
 const APP_SHELL = [
   "/",
-  "/static/styles.css?v=5.0.24",
-  "/static/app.js?v=5.0.24",
+  "/static/styles.css?v=5.0.27",
+  "/static/app.js?v=5.0.27",
   "/manifest.json",
-  "/static/icons/quickcheck-logo.png?v=5.0.24",
-  "/static/icons/icon-192.png?v=5.0.24"
+  "/static/icons/quickcheck-logo.png?v=5.0.27",
+  "/static/icons/icon-192.png?v=5.0.27"
 ];
 
 self.addEventListener("install", (event) => {
@@ -17,20 +17,37 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+      .then(() =>
+        self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+          clients.forEach((client) => {
+            try {
+              client.postMessage({ type: "RSDC_SW_ACTIVATED", cacheName: CACHE_NAME });
+            } catch (_) {
+              // ignore
+            }
+          });
+        })
+      )
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/") || event.request.method !== "GET") {
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/sw.js" ||
+    url.pathname === "/health" ||
+    event.request.method !== "GET"
+  ) {
     return;
   }
+  const isNav = event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/parking";
   event.respondWith(
-    fetch(event.request)
+    fetch(isNav ? new Request(event.request, { cache: "no-store" }) : event.request)
       .then((res) => {
         if (res && res.status === 200) {
           const clone = res.clone();

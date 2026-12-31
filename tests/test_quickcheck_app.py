@@ -1193,7 +1193,33 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.26", idx_html)
+        self.assertIn("/static/app.js?v=5.0.27", idx_html)
+
+    def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
+        from pathlib import Path
+
+        for path in ("/", "/sw.js", "/manifest.json", "/api/health", "/parking"):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200, msg=f"path={path}")
+            cc = res.headers.get("cache-control", "")
+            self.assertIn("no-cache", cc, msg=f"path={path} headers={res.headers}")
+            self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
+
+        sw_res = self.client.get("/sw.js")
+        self.assertIn("rsdc-inven-v5.0.27", sw_res.text)
+        self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
+
+        app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+        for sym in (
+            "isServerNewerBuild",
+            "triggerAutoUpdateReload",
+            "checkHealthVersionAndReload",
+            "rsdc_auto_reload_build_v1",
+            "RSDC_SW_ACTIVATED",
+            "visibilitychange",
+            "pageshow",
+        ):
+            self.assertIn(sym, app_js)
 
 
 if __name__ == "__main__":

@@ -82,9 +82,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.26"
-APP_UPDATED_AT = "2026-12-31 22:00 KST"
+APP_VERSION = "v5.0.27"
+APP_UPDATED_AT = "2026-12-31 22:45 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
+_NO_CACHE_HEADERS: Dict[str, str] = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+def _runtime_build_id() -> str:
+    return f"{APP_VERSION}-{_COMMIT_SHORT}" if _COMMIT_SHORT else APP_VERSION
 
 app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.16")
 app.add_middleware(
@@ -250,14 +259,18 @@ def _verify_auth_credentials(pin: str = "", token: str = "", header_token: str =
 @app.get("/health")
 @app.get("/api/health")
 def health_check():
-    return {
-        "status": "ok",
-        "service": "rsdc_inven_mobile",
-        "version": APP_VERSION,
-        "git_commit": _COMMIT_SHORT,
-        "updated_at": APP_UPDATED_AT,
-        "timestamp": get_kst_now(),
-    }
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": "rsdc_inven_mobile",
+            "version": APP_VERSION,
+            "git_commit": _COMMIT_SHORT,
+            "build_id": _runtime_build_id(),
+            "updated_at": APP_UPDATED_AT,
+            "timestamp": get_kst_now(),
+        },
+        headers=_NO_CACHE_HEADERS,
+    )
 
 
 @app.api_route("/api/cron/audit-reminder", methods=["GET", "POST"])
@@ -278,7 +291,13 @@ def serve_root():
     idx = STATIC_DIR / "index.html"
     if not idx.is_file():
         return JSONResponse({"error": "static/index.html not found"}, status_code=404)
-    return FileResponse(str(idx), media_type="text/html")
+    build_id = _runtime_build_id()
+    asset_ver = build_id.lstrip("v")
+    html_txt = idx.read_text(encoding="utf-8")
+    html_txt = html_txt.replace('content="v5.0.27"', f'content="{build_id}"')
+    if _COMMIT_SHORT:
+        html_txt = html_txt.replace("?v=5.0.27", f"?v={asset_ver}")
+    return HTMLResponse(content=html_txt, headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -320,7 +339,7 @@ def serve_manifest():
     mf = STATIC_DIR / "manifest.json"
     if not mf.is_file():
         raise HTTPException(status_code=404, detail="manifest.json not found")
-    return FileResponse(str(mf), media_type="application/manifest+json")
+    return FileResponse(str(mf), media_type="application/manifest+json", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/sw.js")
@@ -328,7 +347,13 @@ def serve_sw():
     sw = STATIC_DIR / "sw.js"
     if not sw.is_file():
         raise HTTPException(status_code=404, detail="sw.js not found")
-    return FileResponse(str(sw), media_type="application/javascript")
+    build_id = _runtime_build_id()
+    asset_ver = build_id.lstrip("v")
+    sw_txt = sw.read_text(encoding="utf-8")
+    sw_txt = sw_txt.replace("rsdc-inven-v5.0.27", f"rsdc-inven-{build_id}")
+    if _COMMIT_SHORT:
+        sw_txt = sw_txt.replace("?v=5.0.27", f"?v={asset_ver}")
+    return Response(content=sw_txt, media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/api/uploads/{filename}")
@@ -941,7 +966,7 @@ def serve_parking_portal():
     portal_html = STATIC_DIR / "parking_portal.html"
     if not portal_html.is_file():
         return JSONResponse({"error": "static/parking_portal.html not found"}, status_code=404)
-    return FileResponse(str(portal_html), media_type="text/html")
+    return FileResponse(str(portal_html), media_type="text/html", headers=_NO_CACHE_HEADERS)
 
 
 @app.post("/api/parking-portal/auth")

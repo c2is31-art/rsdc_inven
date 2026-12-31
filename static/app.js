@@ -6,6 +6,8 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
+  const CLIENT_APP_VERSION = "v5.0.27";
+  const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
   const DEFAULT_AUDIT_FLOORS = ["2F", "5층 창고", "7F"];
@@ -440,6 +442,10 @@
     if ($("appVersionBadge") && data.app_version) {
       const cTag = data.git_commit ? ` (${data.git_commit})` : "";
       $("appVersionBadge").textContent = `${data.app_version}${cTag} · ${data.app_updated_at || ""}`.trim();
+    }
+    if (isServerNewerBuild(data.app_version, data.git_commit)) {
+      const nextBuild = data.git_commit ? `${data.app_version}-${data.git_commit}` : data.app_version;
+      triggerAutoUpdateReload(nextBuild);
     }
 
     for (const item of state.auditItems) {
@@ -3574,10 +3580,100 @@
     openPwaGuideModal();
   }
 
-  function setupPWA() {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => null);
+  let _autoReloadPending = false;
+  let _lastVersionCheckAt = 0;
+
+  function getClientBuildId() {
+    const meta = document.querySelector('meta[name="rsdc-client-build"]');
+    return (meta && meta.getAttribute("content") ? meta.getAttribute("content") : CLIENT_APP_VERSION).trim();
+  }
+
+  function isServerNewerBuild(serverVer, serverCommit) {
+    const sv = String(serverVer || "").trim();
+    if (!sv) return false;
+    const sc = String(serverCommit || "").trim();
+    const clientMeta = getClientBuildId();
+    if (sv !== CLIENT_APP_VERSION) return true;
+    if (clientMeta.includes("-") && sc && clientMeta !== `${sv}-${sc}`) return true;
+    return false;
+  }
+
+  async function triggerAutoUpdateReload(targetBuild) {
+    const tb = String(targetBuild || "latest").trim();
+    if (_autoReloadPending) return;
+    try {
+      if (sessionStorage.getItem(AUTO_RELOAD_GUARD_KEY) === tb) return;
+      sessionStorage.setItem(AUTO_RELOAD_GUARD_KEY, tb);
+    } catch {
+      // sessionStorage blocked fallback
     }
+    _autoReloadPending = true;
+    try {
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // ignore cache purge failure
+    }
+    showToast(`🔄 최신 버전(${tb})으로 자동 새로고침합니다...`, 2000);
+    setTimeout(() => {
+      window.location.reload();
+    }, 250);
+  }
+
+  async function checkHealthVersionAndReload(force = false) {
+    const now = Date.now();
+    if (!force && now - _lastVersionCheckAt < 60000) return;
+    _lastVersionCheckAt = now;
+    if (!navigator.onLine) return;
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (!res.ok) return;
+      const h = await res.json();
+      if (isServerNewerBuild(h.version, h.git_commit)) {
+        const nextBuild = h.build_id || (h.git_commit ? `${h.version}-${h.git_commit}` : h.version);
+        triggerAutoUpdateReload(nextBuild);
+      }
+    } catch {
+      // ignore network check failure
+    }
+  }
+
+  function setupPWA() {
+    let swReg = null;
+    if ("serviceWorker" in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker
+        .register("/sw.js", { updateViaCache: "none" })
+        .then((reg) => {
+          swReg = reg;
+          reg.update().catch(() => null);
+        })
+        .catch(() => null);
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (hadController) {
+          checkHealthVersionAndReload(true);
+        }
+      });
+      navigator.serviceWorker.addEventListener("message", (ev) => {
+        if (ev && ev.data && ev.data.type === "RSDC_SW_ACTIVATED" && hadController) {
+          checkHealthVersionAndReload(true);
+        }
+      });
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        if (swReg) swReg.update().catch(() => null);
+        checkHealthVersionAndReload(false);
+      }
+    });
+    window.addEventListener("pageshow", (ev) => {
+      if (ev && ev.persisted) {
+        if (swReg) swReg.update().catch(() => null);
+        checkHealthVersionAndReload(true);
+      }
+    });
     const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
     if (!isStandalone) {
       $("btnHeaderInstall").classList.remove("hidden");
