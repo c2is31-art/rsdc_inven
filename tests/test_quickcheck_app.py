@@ -143,6 +143,27 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertTrue(res.get("deduplicated"))
         self.assertEqual(res["command_id"], "CMD-EXISTING-1")
 
+    def test_hvac_snapshot_natural_floor_order_and_mixed_device_counts(self) -> None:
+        from app import sheets_service
+
+        rows = pd.DataFrame([
+            {"갱신일시": "2026-12-31 14:00:00", "주소_ID": "B-1", "컨트롤러": "별관", "층": "별관", "그룹명": "602교무실", "기기명": "별관 602 교무실 전열", "기기유형": "전열교환기", "실외기": "전열교환기", "전원": "OFF", "운전모드": "전열환기", "현재온도(°C)": "21.0", "설정온도(°C)": "22.0", "풍량": "중", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2026-12-31 14:00:00", "주소_ID": "5F-1", "컨트롤러": "5층", "층": "5층", "그룹명": "1관", "기기명": "5층 1관 1호", "기기유형": "실내기", "실외기": "odu[01]", "전원": "ON", "운전모드": "난방", "현재온도(°C)": "22.0", "설정온도(°C)": "24.0", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2026-12-31 14:00:00", "주소_ID": "2F-1", "컨트롤러": "2층", "층": "2층", "그룹명": "201호", "기기명": "2층 201호 1호", "기기유형": "실내기", "실외기": "odu[00]", "전원": "ON", "운전모드": "난방", "현재온도(°C)": "21.0", "설정온도(°C)": "25.0", "풍량": "강", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2026-12-31 14:00:00", "주소_ID": "2F-2", "컨트롤러": "2층", "층": "2층", "그룹명": "201호", "기기명": "2층 201호 전열", "기기유형": "전열교환기", "실외기": "전열교환기", "전원": "OFF", "운전모드": "전열환기", "현재온도(°C)": "21.0", "설정온도(°C)": "22.0", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2026-12-31 14:00:00", "주소_ID": "B-2", "컨트롤러": "별관", "층": "별관", "그룹명": "602교무실", "기기명": "별관 602 교무실 에어컨", "기기유형": "실내기", "실외기": "odu[02]", "전원": "ON", "운전모드": "난방", "현재온도(°C)": "22.0", "설정온도(°C)": "24.0", "풍량": "중", "잠금": "", "상태": "🟢 정상"},
+        ])
+        with (
+            patch.object(sheets_service, "read_ws_df", return_value=rows),
+            patch.object(sheets_service, "_get_occupied_classroom_rooms", return_value=(set(), True)),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+        self.assertEqual(snap["floors"], ["2층", "5층", "별관"])
+        self.assertEqual([g["floor"] for g in snap["groups"]], ["2층", "5층", "별관"])
+        g201 = next(g for g in snap["groups"] if g["floor"] == "2층")
+        self.assertEqual(g201["indoor_total"], 1)
+        self.assertEqual(g201["vent_total"], 1)
+
     def test_parking_my_status_exposes_pending_delete_flag(self) -> None:
         from app import sheets_service
 

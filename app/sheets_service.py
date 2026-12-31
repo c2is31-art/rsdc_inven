@@ -4079,8 +4079,14 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         if u["mode"] and u["mode"] != "-":
             g["modes"].append(u["mode"])
 
+    _FLOOR_ORDER = {"2층": 0, "3층": 1, "4층": 2, "5층": 3, "6층": 4, "7층": 5, "별관": 6}
+
+    def _fl_sort_key(fl_name: str) -> Tuple[int, str]:
+        s = str(fl_name or "")
+        return (_FLOOR_ORDER.get(s, 99), s)
+
     groups: List[Dict[str, Any]] = []
-    for (_, _), g in sorted(grp_map.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    for (_, _), g in sorted(grp_map.items(), key=lambda kv: (_fl_sort_key(kv[0][0]), kv[0][1])):
         rts = g.pop("r_temps")
         sts = g.pop("s_temps")
         mds = g.pop("modes")
@@ -4164,7 +4170,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "stopped": len(units) - on_cnt,
         "error_count": sum(1 for u in units if u.get("is_error") or "오류" in str(u.get("status") or "")),
         "avg_temp": round(sum(temps) / len(temps), 1) if temps else None,
-        "floors": sorted({u["floor"] for u in units}),
+        "floors": sorted({u["floor"] for u in units}, key=_fl_sort_key),
         "odus": sorted({u["odu"] for u in units if u.get("odu") and u["odu"] != "-"}),
         "groups": groups,
         "units": units,

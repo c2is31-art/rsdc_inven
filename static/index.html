@@ -8,17 +8,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>러셀대치 퀵체크</title>
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/png" href="/static/icons/icon-192.png?v=5.0.24" />
-  <link rel="apple-touch-icon" href="/static/icons/icon-192.png?v=5.0.24" />
-  <link rel="stylesheet" href="/static/styles.css?v=5.0.24" />
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png?v=5.0.25" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png?v=5.0.25" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.0.25" />
 </head>
 <body>
   <header class="app-header">
     <div class="brand-wrap">
-      <img src="/static/icons/quickcheck-logo.png?v=5.0.24" alt="러셀대치 퀵체크 로고" class="brand-logo" />
+      <img src="/static/icons/quickcheck-logo.png?v=5.0.25" alt="러셀대치 퀵체크 로고" class="brand-logo" />
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.24 · 2026-12-27 09:00 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.25 · 2026-12-31 14:30 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -255,7 +255,7 @@
     <section id="tab-hvac" class="tab-panel hidden">
       <div class="card" style="padding:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-          <span style="font-size:13px;font-weight:800;color:#0F172A;">❄️ 전 층 에어컨 원격 관제</span>
+          <span style="font-size:13px;font-weight:800;color:#0F172A;">❄️ 전 층 냉난방기 · 전열교환기 관제</span>
           <div style="display:flex;align-items:center;gap:6px;">
             <span id="hvacSyncBadge" style="font-size:11px;font-weight:700;color:#475569;">대기중</span>
             <button type="button" id="btnHvacRefresh" class="btn-secondary" style="min-height:32px;padding:0 9px;font-size:12px;">🔄</button>
@@ -269,6 +269,7 @@
           <button type="button" id="btnHvacAllOff" class="btn-secondary" style="flex-shrink:0;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;font-size:11.5px;padding:0 9px;">🌙 전층 OFF</button>
         </div>
         <div id="hvacFloorChips" class="floor-chips" style="margin-top:7px;"></div>
+        <div id="hvacDeviceChips" class="hvac-device-chips"></div>
         <select id="hvacOduFilter" class="select-input" style="margin-top:6px;font-size:12px;min-height:32px;padding:4px 8px;">
           <option value="전체">실외기(ODU): 전체 계통</option>
         </select>
@@ -476,6 +477,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5.0.24"></script>
+  <script src="/static/app.js?v=5.0.25"></script>
 </body>
 </html>
