@@ -1049,6 +1049,152 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertNotIn("getTimezoneOffset", body)
         self.assertIn("9 * 3600000", body)
 
+    def test_hvac_schedules_routes_and_controller_exposure(self) -> None:
+        from app import main as qc_main
+        from app import sheets_service
+
+        # 1) 미인증 요청은 401 차단
+        self.assertEqual(self.client.get("/api/hvac/schedules").status_code, 401)
+        self.assertEqual(
+            self.client.post(
+                "/api/hvac/schedules",
+                json={"actor": "홍길동", "exec_time": "08:00", "action_power": "ON", "unit_ids": ["67F-1"]},
+            ).status_code,
+            401,
+        )
+
+        # 2) 스냅샷의 예약("ON"/"OFF") + controller_schedules 노출 검증
+        snap_df = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-31 21:00:00",
+                "주소_ID": "2F-6",
+                "컨트롤러": "2층 AC Manager 5",
+                "층": "2층",
+                "그룹명": "201호",
+                "기기명": "201-1",
+                "기기유형": "실내기",
+                "실외기": "ODU-01",
+                "전원": "ON",
+                "운전모드": "냉방",
+                "현재온도(°C)": "24.0",
+                "설정온도(°C)": "23.0",
+                "풍량": "강",
+                "잠금": "",
+                "상태": "🟢 정상",
+                "예약": "ON",
+            },
+            {
+                "갱신일시": "2026-12-31 21:00:00",
+                "주소_ID": "67F-20",
+                "컨트롤러": "5·6·7층 AC SMART",
+                "층": "6층",
+                "그룹명": "601호",
+                "기기명": "601-환기1",
+                "기기유형": "전열교환기",
+                "실외기": "전열교환기-1",
+                "전원": "OFF",
+                "운전모드": "전열환기",
+                "현재온도(°C)": "",
+                "설정온도(°C)": "",
+                "풍량": "중",
+                "잠금": "",
+                "상태": "🟢 정상",
+                "예약": "OFF",
+            },
+        ])
+        ctrl_df = pd.DataFrame([
+            {
+                "갱신일시": "2026-12-31 21:00:00",
+                "컨트롤러": "2층 AC Manager 5",
+                "호스트": "10.12.0.11",
+                "예약내용": "[OFF] 22:30 실내기 OFF (2025-12-19~2100-01-01)",
+                "상태": "동작",
+            },
+            {
+                "갱신일시": "2026-12-31 21:00:00",
+                "컨트롤러": "3·4층 삼성 DMS2",
+                "호스트": "10.12.0.5",
+                "예약내용": "[3층 윈터 공조기 가동] 08:30 ON · 22:00 OFF (2026-01-02~2026-12-31)",
+                "상태": "동작",
+            },
+        ])
+
+        store: list = []
+
+        def _fake_read(title: str, cols: list) -> pd.DataFrame:
+            if title == sheets_service.SHEET_HVAC_SNAPSHOT:
+                return snap_df
+            if title == sheets_service.SHEET_HVAC_CONTROLLER_SCHEDULES:
+                return ctrl_df
+            if title == sheets_service.SHEET_HVAC_SCHEDULES:
+                return pd.DataFrame(store, columns=sheets_service.HVAC_SCHEDULES_COLUMNS) if store else pd.DataFrame(columns=sheets_service.HVAC_SCHEDULES_COLUMNS)
+            return pd.DataFrame(columns=cols)
+
+        with patch.object(sheets_service, "read_ws_df", side_effect=_fake_read):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+        self.assertTrue(snap["units"][0]["scheduled"])
+        self.assertFalse(snap["units"][1]["scheduled"])
+        self.assertEqual(len(snap["controller_schedules"]), 2)
+        self.assertEqual(snap["controller_schedules"][1]["controller"], "3·4층 삼성 DMS2")
+
+        # 3) 사용자 예약 등록 · 조회 · 토글 · 삭제 CRUD (로컬 임시저장 모의)
+        def _fake_save_df(df: pd.DataFrame):
+            store.clear()
+            if df is not None and not df.empty:
+                store.extend(df.fillna("").to_dict(orient="records"))
+            return True, "mock_saved"
+
+        with (
+            patch.object(qc_main, "_verify_auth_credentials", return_value=True),
+            patch.object(sheets_service, "_save_hvac_schedules_df", side_effect=_fake_save_df),
+            patch.object(sheets_service, "read_ws_df", side_effect=_fake_read),
+        ):
+            r_post = self.client.post(
+                "/api/hvac/schedules",
+                headers={"X-RSDC-Auth": "test"},
+                json={
+                    "actor": "송재룡",
+                    "title": "6층 전열교환기 아침 가동",
+                    "repeat_type": "평일",
+                    "exec_time": "07:50",
+                    "action_power": "ON",
+                    "unit_ids": ["67F-20"],
+                    "target_summary": "6층 전열교환기 전체",
+                    "mode": "전열환기",
+                    "fanspeed": "강",
+                },
+            )
+            self.assertEqual(r_post.status_code, 200)
+            created = r_post.json()["schedule"]
+            sid = created["예약ID"]
+            self.assertEqual(created["운전모드"], "전열환기")
+            self.assertEqual(created["풍량"], "강")
+            self.assertEqual(created["희망온도"], "")
+
+            r_get = self.client.get("/api/hvac/schedules", headers={"X-RSDC-Auth": "test"})
+            self.assertEqual(r_get.status_code, 200)
+            self.assertEqual(len(r_get.json()["user_schedules"]), 1)
+            self.assertEqual(len(r_get.json()["controller_schedules"]), 2)
+
+            r_tog = self.client.post(f"/api/hvac/schedules/{sid}/toggle", headers={"X-RSDC-Auth": "test"})
+            self.assertEqual(r_tog.status_code, 200)
+            self.assertFalse(r_tog.json()["active"])
+
+            r_del = self.client.delete(f"/api/hvac/schedules/{sid}", headers={"X-RSDC-Auth": "test"})
+            self.assertEqual(r_del.status_code, 200)
+            self.assertEqual(len(store), 0)
+
+    def test_hvac_schedule_ui_elements_present(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+        for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
+            self.assertIn(eid, idx_html)
+            self.assertIn(eid, app_js)
+        self.assertIn("/static/app.js?v=5.0.26", idx_html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

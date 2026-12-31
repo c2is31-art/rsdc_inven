@@ -60,6 +60,12 @@
     hvacLoaded: false,
     hvacLoadedAt: 0,
     hvacData: null,
+    hvacSchedulesLoaded: false,
+    hvacUserSchedules: [],
+    hvacControllerSchedules: [],
+    hvacSchedPreset: null,
+    hvacSchedAction: "ON",
+    hvacSchedRepeat: "매일",
     hvacFloorFilter: "전체",
     hvacDeviceFilter: "전체",
     hvacOduFilter: "전체",
@@ -2053,7 +2059,11 @@
       state.hvacData = res;
       state.hvacLoaded = true;
       state.hvacLoadedAt = Date.now();
+      if (Array.isArray(res.controller_schedules)) {
+        state.hvacControllerSchedules = res.controller_schedules;
+      }
       renderHvacTab();
+      loadHvacSchedules(true);
     } catch (err) {
       if (box) {
         box.innerHTML = `<div class="card" style="color:#DC2626;font-weight:700;">❌ 에어컨 상태 조회 실패: ${esc(err.message)}</div>`;
@@ -2385,10 +2395,11 @@
             const errBadge = errCode
               ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">🚨 ${esc(errCode)}</span>`
               : (isOffline ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">연결불가</span>` : "");
+            const schedBadge = u.scheduled ? `<span class="hvac-sched-tag">⏰예약</span>` : "";
             const oduTag = u.odu && u.odu !== "-" ? ` · ${esc(u.odu)}` : "";
             return `<div class="hvac-unit-pill" style="${errStyle}">
               <div style="min-width:0;flex:1;">
-                <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${errBadge}</div>
+                <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${schedBadge}${errBadge}</div>
                 <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : (isOffline ? "#B91C1C" : "#64748B")};">${isOffline ? "연결불가" : esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
@@ -2498,7 +2509,10 @@
                 <div style="font-size:11.5px;color:#475569;">${metaLine}</div>
               </div>
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
-                ${typeBadge}
+                <div style="display:flex;align-items:center;gap:4px;">
+                  ${typeBadge}
+                  <button type="button" class="hvac-mini-btn hvac-sched-open-btn" style="min-height:22px;padding:0 6px;font-size:10.5px;" data-kind="${cardKind}" data-ids='${idsJson}' data-label="${esc(grpLabel)}" title="이 구역 예약 등록">⏰</button>
+                </div>
                 ${st.errCnt > 0 ? `<span class="badge badge-danger">오류 ${st.errCnt}${esc(grpErrCodes)}</span>` : ""}
               </div>
             </div>
@@ -2559,6 +2573,7 @@
               ? `<div class="hvac-type-subhdr is-indoor">
                   <span>❄️ ${esc(fl)} 냉난방기 · 가동 ${flIndoorOn}/${flIndoorIds.length}대</span>
                   <div class="hvac-hdr-actions">
+                    <button type="button" class="hvac-mini-btn hvac-sched-open-btn" style="min-height:26px;padding:0 6px;font-size:11px;" data-kind="indoor" data-ids='${esc(JSON.stringify(flIndoorIds))}' data-label="${esc(fl)} 냉난방기 전체" title="${esc(fl)} 실내기 예약">⏰</button>
                     <button type="button" class="hvac-mini-btn on hvac-act-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-act="ON" data-ids='${esc(JSON.stringify(flIndoorIds))}' data-label="${esc(fl)} 냉난방기 전체">층 실내기 ON</button>
                     <button type="button" class="hvac-mini-btn off hvac-act-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-act="OFF" data-ids='${esc(JSON.stringify(flIndoorIds))}' data-label="${esc(fl)} 냉난방기 전체">층 실내기 OFF</button>
                   </div>
@@ -2570,6 +2585,7 @@
               ? `<div class="hvac-type-subhdr is-vent">
                   <span>🌬️ ${esc(fl)} 전열교환기 · 가동 ${flVentOn}/${flVentIds.length}대</span>
                   <div class="hvac-hdr-actions">
+                    <button type="button" class="hvac-mini-btn hvac-sched-open-btn" style="min-height:26px;padding:0 6px;font-size:11px;" data-kind="vent" data-ids='${esc(JSON.stringify(flVentIds))}' data-label="${esc(fl)} 전열교환기 전체" title="${esc(fl)} 전열교환기 예약">⏰</button>
                     <button type="button" class="hvac-mini-btn vent-on hvac-act-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-act="ON" data-ids='${esc(JSON.stringify(flVentIds))}' data-label="${esc(fl)} 전열교환기 전체">층 환기 ON</button>
                     <button type="button" class="hvac-mini-btn vent-off hvac-act-btn" style="min-height:26px;padding:0 8px;font-size:11px;" data-act="OFF" data-ids='${esc(JSON.stringify(flVentIds))}' data-label="${esc(fl)} 전열교환기 전체">층 환기 OFF</button>
                   </div>
@@ -2606,6 +2622,17 @@
       box.querySelectorAll(".hvac-unit-edit-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           openHvacUnitModal(btn.dataset.id);
+        });
+      });
+
+      box.querySelectorAll(".hvac-sched-open-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ids = JSON.parse(btn.dataset.ids || "[]");
+          openHvacScheduleModal({
+            label: btn.dataset.label || "선택 구역",
+            unitIds: ids,
+            kind: btn.dataset.kind || "indoor",
+          });
         });
       });
 
@@ -2664,6 +2691,282 @@
             )
             .join("")
         : `<span style="color:#94A3B8;">최근 원격 제어 이력이 없습니다.</span>`;
+    }
+    renderHvacSchedulesBox();
+  }
+
+  async function loadHvacSchedules(silent = true) {
+    if (!state.authenticated) return;
+    try {
+      const res = await apiFetch("/api/hvac/schedules");
+      state.hvacUserSchedules = Array.isArray(res.user_schedules) ? res.user_schedules : [];
+      if (Array.isArray(res.controller_schedules)) {
+        state.hvacControllerSchedules = res.controller_schedules;
+      }
+      state.hvacSchedulesLoaded = true;
+      renderHvacSchedulesBox();
+    } catch (err) {
+      if (!silent) showToast(`❌ 예약 목록 조회 실패: ${err.message}`);
+    }
+  }
+
+  function renderHvacSchedulesBox() {
+    const body = $("hvacSchedulesBody");
+    const badge = $("hvacSchedulesSummaryBadge");
+    if (!body) return;
+    const uList = state.hvacUserSchedules || [];
+    const cList = state.hvacControllerSchedules || [];
+    const activeUserCnt = uList.filter((r) => String(r.활성여부 || "Y").toUpperCase() === "Y").length;
+    if (badge) {
+      badge.textContent = `중앙 ${cList.length} · 퀵체크 ${activeUserCnt}건`;
+    }
+
+    const ctrlHtml = cList.length
+      ? cList
+          .map(
+            (c) => `<div class="hvac-ctrl-sched-row">
+              <b style="color:#0369A1;">[${esc(c.controller || "-")}]</b> ${esc(c.summary || "")}
+            </div>`
+          )
+          .join("")
+      : `<div style="color:#94A3B8;padding:3px 0;">조회된 중앙제어기 활성 예약이 없습니다.</div>`;
+
+    const userHtml = uList.length
+      ? uList
+          .map((r) => {
+            const sid = String(r.예약ID || "");
+            const active = String(r.활성여부 || "Y").toUpperCase() === "Y";
+            const actPwr = String(r.동작 || "OFF").toUpperCase();
+            const rep = String(r.반복구분 || "매일");
+            const datePart = rep === "1회" && r.예약일자 ? ` ${r.예약일자}` : "";
+            const optParts = [
+              r.운전모드 ? String(r.운전모드) : "",
+              r.희망온도 ? `${r.희망온도}°C` : "",
+              r.풍량 ? `풍량 ${r.풍량}` : "",
+            ].filter(Boolean);
+            const pwrColor = actPwr === "ON" ? "#166534" : "#B91C1C";
+            return `<div class="hvac-sched-item ${active ? "" : "is-paused"}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:800;color:#0F172A;">
+                    <span style="color:${pwrColor};">[${esc(actPwr)}]</span> ${esc(r.실행시각 || "")} · ${esc(rep)}${esc(datePart)} · ${esc(r.예약명 || r.대상요약 || "")}
+                  </div>
+                  <div style="font-size:10.5px;color:#475569;margin-top:2px;">
+                    대상: ${esc(r.대상요약 || "-")}${optParts.length ? ` · ${esc(optParts.join(" · "))}` : ""} · ${esc(r.등록자 || "")}
+                  </div>
+                  ${r.최근결과 ? `<div style="font-size:10px;color:#64748B;margin-top:1px;">최근(${esc(r.최근실행일시 || "-")}) ${esc(r.최근결과)}</div>` : ""}
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button type="button" class="hvac-mini-btn hvac-sch-toggle-btn" style="min-height:26px;padding:0 7px;font-size:10.5px;" data-sid="${esc(sid)}">${active ? "✅ 활성" : "⏸️ 중지"}</button>
+                  <button type="button" class="hvac-mini-btn off hvac-sch-del-btn" style="min-height:26px;padding:0 7px;font-size:10.5px;" data-sid="${esc(sid)}">삭제</button>
+                </div>
+              </div>
+            </div>`;
+          })
+          .join("")
+      : `<div style="color:#94A3B8;padding:4px 0;">등록된 퀵체크 · Ops Hub 예약이 없습니다.</div>`;
+
+    body.innerHTML = `
+      <div class="hvac-sched-sec-hdr">
+        <span>🏢 중앙제어기 자체 예약 <span style="font-weight:500;color:#64748B;">(읽기전용 · 2~7층)</span></span>
+      </div>
+      ${ctrlHtml}
+      <div class="hvac-sched-sec-hdr" style="margin-top:10px;">
+        <span>📱 퀵체크 · Ops Hub 예약 ON/OFF</span>
+        <button type="button" id="btnHvacAddSchedule" class="hvac-mini-btn on" style="min-height:26px;padding:0 8px;font-size:11px;">+ 새 예약</button>
+      </div>
+      ${userHtml}`;
+
+    const addBtn = $("btnHvacAddSchedule");
+    if (addBtn) {
+      addBtn.addEventListener("click", () => openHvacScheduleModal());
+    }
+    body.querySelectorAll(".hvac-sch-toggle-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.sid;
+        if (!sid) return;
+        try {
+          const res = await apiFetch(`/api/hvac/schedules/${encodeURIComponent(sid)}/toggle`, { method: "POST" });
+          showToast(`⏰ ${res.message || "예약 상태 변경 완료"}`);
+          await loadHvacSchedules(true);
+        } catch (err) {
+          showToast(`❌ ${err.message}`);
+        }
+      });
+    });
+    body.querySelectorAll(".hvac-sch-del-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.sid;
+        if (!sid || !confirm("이 예약을 삭제할까요?")) return;
+        try {
+          const res = await apiFetch(`/api/hvac/schedules/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          showToast(`🗑️ ${res.message || "예약 삭제 완료"}`);
+          await loadHvacSchedules(true);
+        } catch (err) {
+          showToast(`❌ ${err.message}`);
+        }
+      });
+    });
+  }
+
+  function syncHvacScheduleModalVisibility() {
+    const action = state.hvacSchedAction || "ON";
+    const repeat = state.hvacSchedRepeat || "매일";
+    const scopeSel = $("hvacSchedScopeSel");
+    const kind = scopeSel?.selectedOptions?.[0]?.dataset?.kind || state.hvacSchedPreset?.kind || "indoor";
+
+    document.querySelectorAll("#hvacSchedPowerGroup .hvac-seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.val === action);
+    });
+    document.querySelectorAll("#hvacSchedRepeatGroup .hvac-seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.val === repeat);
+    });
+    const dateWrap = $("hvacSchedDateWrap");
+    if (dateWrap) dateWrap.classList.toggle("hidden", repeat !== "1회");
+
+    const optsWrap = $("hvacSchedOptionsWrap");
+    const inOpts = $("hvacSchedIndoorOpts");
+    const veOpts = $("hvacSchedVentOpts");
+    if (optsWrap) optsWrap.classList.toggle("hidden", action === "OFF");
+    if (inOpts && veOpts) {
+      inOpts.classList.toggle("hidden", kind === "vent");
+      veOpts.classList.toggle("hidden", kind !== "vent");
+    }
+    const selOpt = scopeSel?.selectedOptions?.[0];
+    if ($("hvacSchedTargetInfo") && selOpt) {
+      const cnt = Number(selOpt.dataset.cnt || 0);
+      $("hvacSchedTargetInfo").textContent = `${selOpt.textContent} (${cnt}대)`;
+    }
+  }
+
+  function openHvacScheduleModal(preset = null) {
+    if (!state.authenticated) {
+      openAuthModal();
+      return;
+    }
+    const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const indoorAll = allUnits.filter((u) => String(u.unit_type || "") !== "전열교환기");
+    const ventAll = allUnits.filter((u) => String(u.unit_type || "") === "전열교환기");
+    const scopeSel = $("hvacSchedScopeSel");
+
+    const scopeOptions = [];
+    if (preset && Array.isArray(preset.unitIds) && preset.unitIds.length) {
+      scopeOptions.push({
+        val: "preset",
+        label: preset.label || "선택 구역",
+        ids: preset.unitIds,
+        kind: preset.kind || "indoor",
+      });
+    }
+    const floorsList = (state.hvacData && state.hvacData.floors) || [];
+    for (const fl of floorsList) {
+      const fIn = indoorAll.filter((u) => u.floor === fl).map((u) => u.id);
+      const fVe = ventAll.filter((u) => u.floor === fl).map((u) => u.id);
+      if (fIn.length) scopeOptions.push({ val: `fl_in_${fl}`, label: `${fl} 냉난방기 전체`, ids: fIn, kind: "indoor" });
+      if (fVe.length) scopeOptions.push({ val: `fl_ve_${fl}`, label: `${fl} 전열교환기 전체`, ids: fVe, kind: "vent" });
+    }
+    if (indoorAll.length) {
+      scopeOptions.push({ val: "all_indoor", label: "전 층 냉난방기(실내기) 전체", ids: indoorAll.map((u) => u.id), kind: "indoor" });
+    }
+    if (ventAll.length) {
+      scopeOptions.push({ val: "all_vent", label: "전 층 전열교환기 전체", ids: ventAll.map((u) => u.id), kind: "vent" });
+    }
+    if (allUnits.length) {
+      scopeOptions.push({ val: "all_units", label: "전 층 냉난방·전열교환기 전체", ids: allUnits.map((u) => u.id), kind: "mixed" });
+    }
+
+    state.hvacSchedPreset = preset || (scopeOptions[0] ? { label: scopeOptions[0].label, unitIds: scopeOptions[0].ids, kind: scopeOptions[0].kind } : { label: "", unitIds: [], kind: "indoor" });
+    if (scopeSel) {
+      scopeSel.innerHTML = scopeOptions.length
+        ? scopeOptions
+            .map(
+              (o) => `<option value="${esc(o.val)}" data-kind="${esc(o.kind)}" data-cnt="${o.ids.length}" data-ids='${esc(JSON.stringify(o.ids))}'>${esc(o.label)}</option>`
+            )
+            .join("")
+        : `<option value="" data-kind="indoor" data-cnt="0" data-ids="[]">기기 정보 불러오는 중</option>`;
+    }
+
+    const tSel = $("hvacSchedTempSel");
+    if (tSel && !tSel.options.length) {
+      const tOpts = [`<option value="">온도유지</option>`];
+      for (let t = 18; t <= 30; t++) tOpts.push(`<option value="${t}">${t}°C</option>`);
+      tSel.innerHTML = tOpts.join("");
+    }
+    if ($("hvacSchedTitleInput")) $("hvacSchedTitleInput").value = "";
+    if ($("hvacSchedTimeInput") && !$("hvacSchedTimeInput").value) $("hvacSchedTimeInput").value = "08:00";
+    if ($("hvacSchedDateInput") && !$("hvacSchedDateInput").value) {
+      $("hvacSchedDateInput").value = state.today || new Date().toISOString().slice(0, 10);
+    }
+    state.hvacSchedAction = "ON";
+    state.hvacSchedRepeat = "매일";
+    syncHvacScheduleModalVisibility();
+    $("hvacScheduleModal")?.classList.remove("hidden");
+  }
+
+  async function submitHvacScheduleModal() {
+    const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
+    if (!isValidRealName(actor)) {
+      openAuthModal(true);
+      showToast("⚠️ 예약 등록 전 작업자 실명(2자 이상)을 먼저 등록해 주세요.");
+      return;
+    }
+    const scopeOpt = $("hvacSchedScopeSel")?.selectedOptions?.[0];
+    const unitIds = scopeOpt ? JSON.parse(scopeOpt.dataset.ids || "[]") : [];
+    const targetSummary = scopeOpt ? scopeOpt.textContent.trim() : "";
+    const kind = scopeOpt?.dataset?.kind || "indoor";
+    if (!unitIds.length) {
+      showToast("⚠️ 예약 대상 기기가 없습니다.");
+      return;
+    }
+    const action = state.hvacSchedAction || "ON";
+    const execTime = ($("hvacSchedTimeInput")?.value || "").trim();
+    if (!/^\d{2}:\d{2}$/.test(execTime)) {
+      showToast("⚠️ 실행 시각을 선택해 주세요.");
+      return;
+    }
+    const repeat = state.hvacSchedRepeat || "매일";
+    const targetDate = repeat === "1회" ? ($("hvacSchedDateInput")?.value || "") : "";
+    const title = ($("hvacSchedTitleInput")?.value || "").trim() || `${targetSummary} ${execTime} ${action}`;
+
+    let mode = null;
+    let settemp = null;
+    let fanspeed = null;
+    if (action === "ON") {
+      if (kind === "vent") {
+        mode = $("hvacSchedVentModeSel")?.value || null;
+        fanspeed = $("hvacSchedVentFanSel")?.value || null;
+      } else {
+        mode = $("hvacSchedModeSel")?.value || null;
+        const tRaw = $("hvacSchedTempSel")?.value || "";
+        settemp = tRaw ? Number(tRaw) : null;
+        fanspeed = $("hvacSchedFanSel")?.value || null;
+      }
+    }
+
+    try {
+      const res = await apiFetch("/api/hvac/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          actor,
+          title,
+          repeat_type: repeat,
+          target_date: targetDate,
+          exec_time: execTime,
+          action_power: action,
+          unit_ids: unitIds,
+          target_summary: targetSummary,
+          mode,
+          settemp,
+          fanspeed,
+        }),
+      });
+      $("hvacScheduleModal")?.classList.add("hidden");
+      if ($("hvacSchedulesBox")) $("hvacSchedulesBox").open = true;
+      showToast(`✅ ${res.message || "예약 등록 완료"}`);
+      await loadHvacSchedules(true);
+    } catch (err) {
+      showToast(`❌ 예약 등록 실패: ${err.message}`);
     }
   }
 
@@ -3408,6 +3711,32 @@
     }
 
     if ($("btnHvacRefresh")) $("btnHvacRefresh").addEventListener("click", () => loadHvacStatus(true));
+    if ($("btnHvacOpenSchedule")) $("btnHvacOpenSchedule").addEventListener("click", () => openHvacScheduleModal());
+    if ($("btnHvacSchedCancel")) $("btnHvacSchedCancel").addEventListener("click", () => $("hvacScheduleModal")?.classList.add("hidden"));
+    if ($("hvacScheduleModal")) {
+      $("hvacScheduleModal").addEventListener("click", (e) => {
+        if (e.target === $("hvacScheduleModal")) $("hvacScheduleModal").classList.add("hidden");
+      });
+    }
+    if ($("hvacSchedScopeSel")) $("hvacSchedScopeSel").addEventListener("change", syncHvacScheduleModalVisibility);
+    document.querySelectorAll("#hvacSchedPowerGroup .hvac-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hvacSchedAction = btn.dataset.val || "ON";
+        syncHvacScheduleModalVisibility();
+      });
+    });
+    document.querySelectorAll("#hvacSchedRepeatGroup .hvac-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hvacSchedRepeat = btn.dataset.val || "매일";
+        syncHvacScheduleModalVisibility();
+      });
+    });
+    document.querySelectorAll(".hvac-preset-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if ($("hvacSchedTimeInput") && btn.dataset.time) $("hvacSchedTimeInput").value = btn.dataset.time;
+      });
+    });
+    if ($("btnHvacSchedSubmit")) $("btnHvacSchedSubmit").addEventListener("click", submitHvacScheduleModal);
     if ($("hvacSearchInput")) $("hvacSearchInput").addEventListener("input", renderHvacTab);
     if ($("btnHvacUnitCancel")) $("btnHvacUnitCancel").addEventListener("click", () => $("hvacUnitModal")?.classList.add("hidden"));
     if ($("hvacUnitModal")) {

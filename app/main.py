@@ -47,6 +47,8 @@ from app.sheets_service import (
     build_bootstrap_payload,
     check_and_send_audit_reminder_cloud,
     check_visitor_parking_duplicate_today,
+    create_hvac_user_schedule_mobile,
+    delete_hvac_user_schedule_mobile,
     enqueue_hvac_remote_command,
     format_tickets_list,
     get_expected_auth_cfg,
@@ -58,6 +60,8 @@ from app.sheets_service import (
     get_parking_portal_auth_cfg,
     get_daily_classroom_schedule,
     kst_now,
+    load_hvac_controller_schedules_mobile,
+    load_hvac_user_schedules_mobile,
     load_signage_portraits_bundle,
     normalize_battery_name,
     normalize_master_df,
@@ -71,14 +75,15 @@ from app.sheets_service import (
     submit_daily_audit_payload,
     submit_parking_change_request,
     sync_visitor_parking_row_to_gsheet,
+    toggle_hvac_user_schedule_mobile,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.25"
-APP_UPDATED_AT = "2026-12-31 14:30 KST"
+APP_VERSION = "v5.0.26"
+APP_UPDATED_AT = "2026-12-31 22:00 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 
 app = FastAPI(title="러셀대치 퀵체크 (rsdc_inven)", version="5.0.16")
@@ -176,6 +181,20 @@ class HvacControlRequest(BaseModel):
     target_summary: str = ""
     unit_ids: List[str]
     power: Optional[str] = None
+    mode: Optional[str] = None
+    settemp: Optional[float] = None
+    fanspeed: Optional[str] = None
+
+
+class HvacScheduleCreateRequest(BaseModel):
+    actor: str = ""
+    title: str = ""
+    repeat_type: str = "매일"
+    target_date: str = ""
+    exec_time: str
+    action_power: str = "OFF"
+    unit_ids: List[str]
+    target_summary: str = ""
     mode: Optional[str] = None
     settemp: Optional[float] = None
     fanspeed: Optional[str] = None
@@ -533,6 +552,68 @@ def get_hvac_cmd_status(command_id: str, request: Request, token: str = Query(de
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="직원·조교 인증이 필요합니다.")
     return get_hvac_command_status(command_id)
+
+
+@app.get("/api/hvac/schedules")
+def get_hvac_schedules(request: Request, token: str = Query(default="")):
+    """직원·조교 전용: 퀵체크/Ops Hub 예약 목록 및 중앙제어기 자체 활성 예약 목록 조회."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(token=token, header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 예약 조회는 직원·조교 인증이 필요합니다.")
+    return {
+        "ok": True,
+        "user_schedules": load_hvac_user_schedules_mobile(),
+        "controller_schedules": load_hvac_controller_schedules_mobile(),
+    }
+
+
+@app.post("/api/hvac/schedules")
+def post_hvac_schedule(req: HvacScheduleCreateRequest, request: Request):
+    """직원·조교 전용: 냉난방기/전열교환기 ON/OFF 예약을 등록합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 예약 등록은 직원·조교 인증이 필요합니다.")
+    actor_nm = _require_real_name(req.actor, "예약 등록자 실명")
+    res = create_hvac_user_schedule_mobile(
+        actor=actor_nm,
+        title=req.title,
+        repeat_type=req.repeat_type,
+        target_date=req.target_date,
+        exec_time=req.exec_time,
+        action_power=req.action_power,
+        unit_ids=req.unit_ids,
+        target_summary=req.target_summary,
+        mode=req.mode,
+        settemp=req.settemp,
+        fanspeed=req.fanspeed,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("message", "에어컨 예약 등록 실패"))
+    return res
+
+
+@app.post("/api/hvac/schedules/{schedule_id}/toggle")
+def post_toggle_hvac_schedule(schedule_id: str, request: Request):
+    """직원·조교 전용: 등록된 ON/OFF 예약을 활성/중지 토글합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 예약 변경은 직원·조교 인증이 필요합니다.")
+    res = toggle_hvac_user_schedule_mobile(schedule_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("message", "예약을 찾을 수 없습니다."))
+    return res
+
+
+@app.delete("/api/hvac/schedules/{schedule_id}")
+def delete_hvac_schedule(schedule_id: str, request: Request):
+    """직원·조교 전용: 등록된 ON/OFF 예약을 삭제합니다."""
+    hdr_tok = request.headers.get("X-RSDC-Auth", "")
+    if not _verify_auth_credentials(header_token=hdr_tok):
+        raise HTTPException(status_code=401, detail="에어컨 예약 삭제는 직원·조교 인증이 필요합니다.")
+    res = delete_hvac_user_schedule_mobile(schedule_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("message", "예약을 찾을 수 없습니다."))
+    return res
 
 
 @app.get("/api/stock/match")

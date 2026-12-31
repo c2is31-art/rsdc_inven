@@ -74,6 +74,7 @@ SHEET_SIGNAGE_PORTRAITS = "사이니지_강사사진"
 SHEET_HVAC_SNAPSHOT = "에어컨_상태스냅샷"
 SHEET_HVAC_QUEUE = "에어컨_원격명령큐"
 SHEET_HVAC_SCHEDULES = "에어컨_예약목록"
+SHEET_HVAC_CONTROLLER_SCHEDULES = "에어컨_중앙제어예약"
 SHEET_TEACHER_SETUP_NOTES = "강사_수업세팅특이사항"
 SHEET_CLASS_SETUP_LOGS = "수업세팅_완료이력"
 SHEET_TEACHER_ATTENDANCE_EMAILS = "강사_출석부메일DB"
@@ -3786,7 +3787,10 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
 # -----------------------------------------------------------------------------
 HVAC_SNAPSHOT_COLUMNS: List[str] = [
     "갱신일시", "주소_ID", "컨트롤러", "층", "그룹명", "기기명", "기기유형", "실외기",
-    "전원", "운전모드", "현재온도(°C)", "설정온도(°C)", "풍량", "잠금", "상태",
+    "전원", "운전모드", "현재온도(°C)", "설정온도(°C)", "풍량", "잠금", "상태", "예약",
+]
+HVAC_CONTROLLER_SCHEDULES_COLUMNS: List[str] = [
+    "갱신일시", "컨트롤러", "호스트", "예약내용", "상태",
 ]
 HVAC_QUEUE_COLUMNS: List[str] = [
     "명령ID", "요청일시", "요청자", "출처", "대상요약",
@@ -3933,6 +3937,49 @@ def _read_local_hvac_fallback() -> Tuple[str, List[Dict[str, Any]]]:
     return "", []
 
 
+def load_hvac_controller_schedules_mobile() -> List[Dict[str, str]]:
+    """중앙제어기(2F AC Manager 5 · 3·4F DMS2 · 5·6·7F AC SMART) 자체 활성 예약 목록을 읽습니다(읽기전용)."""
+    out: List[Dict[str, str]] = []
+    df = read_ws_df(SHEET_HVAC_CONTROLLER_SCHEDULES, HVAC_CONTROLLER_SCHEDULES_COLUMNS)
+    if df is not None and not df.empty and "예약내용" in df.columns:
+        for r in df.fillna("").to_dict(orient="records"):
+            summary = str(r.get("예약내용") or "").strip()
+            status = str(r.get("상태") or "").strip()
+            if not summary or status == "없음" or "활성 예약 없음" in summary:
+                continue
+            out.append({
+                "updated_at": str(r.get("갱신일시") or "").strip(),
+                "controller": str(r.get("컨트롤러") or "").strip(),
+                "host": str(r.get("호스트") or "").strip(),
+                "summary": summary,
+                "status": status or "동작",
+            })
+        if out:
+            return out
+
+    fp = DATA_DIR.parent / "assets" / "hvac_status_cache.json"
+    if fp.is_file():
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            fetched_at = str(raw.get("fetched_at") or "")
+            for c in raw.get("controllers") or []:
+                c_name = str(c.get("name") or "").strip()
+                c_host = str(c.get("host") or "").strip()
+                for sc in c.get("schedules") or []:
+                    sc_txt = str(sc or "").strip()
+                    if sc_txt:
+                        out.append({
+                            "updated_at": fetched_at,
+                            "controller": c_name,
+                            "host": c_host,
+                            "summary": sc_txt,
+                            "status": "동작",
+                        })
+        except Exception:
+            pass
+    return out
+
+
 def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
     """`에어컨_상태스냅샷` 시트(또는 로컬 캐시)와 최근 `에어컨_원격명령큐`를 빠르게 읽어 반환합니다."""
     now_mono = time.monotonic()
@@ -3981,6 +4028,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "set_temp": st_val,
                 "fan": str(r.get("풍량") or "-"),
                 "lock": str(r.get("잠금") or ""),
+                "scheduled": str(r.get("예약") or "").strip().upper() == "ON",
                 "status": st_txt,
                 "is_offline": is_offline,
                 "is_error": bool(err_code) and (not is_offline),
@@ -4016,6 +4064,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
                 "set_temp": u.get("설정온도(°C)"),
                 "fan": str(u.get("풍량") or "-"),
                 "lock": str(u.get("잠금") or ""),
+                "scheduled": str(u.get("예약") or "").strip().upper() == "ON",
                 "status": st_txt,
                 "is_offline": is_offline,
                 "is_error": bool(err_code) and (not is_offline),
@@ -4179,6 +4228,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "idle_on_rooms": idle_on_rooms,
         "idle_on_count": len(idle_on_unit_ids),
         "recent_commands": recent_cmds,
+        "controller_schedules": load_hvac_controller_schedules_mobile(),
     }
     with _HVAC_SNAP_LOCK:
         _HVAC_SNAP_CACHE["ts"] = now_mono
@@ -4376,9 +4426,9 @@ def create_hvac_user_schedule_mobile(
         "예약일자": d_str,
         "실행시각": hhmm,
         "동작": pwr,
-        "운전모드": "" if not mode or mode == "모드유지" else str(mode).strip(),
+        "운전모드": "" if not mode or str(mode).strip() in ("모드유지", "환기모드유지") else str(mode).strip(),
         "희망온도": temp_str,
-        "풍량": "" if not fanspeed or fanspeed == "풍량유지" else str(fanspeed).strip(),
+        "풍량": "" if not fanspeed or str(fanspeed).strip() == "풍량유지" else str(fanspeed).strip(),
         "대상요약": (target_summary or f"{len(clean_ids)}대").strip()[:60],
         "대상주소목록": ",".join(clean_ids),
         "활성여부": "Y",
