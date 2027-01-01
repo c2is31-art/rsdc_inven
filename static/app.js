@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.30";
+  const CLIENT_APP_VERSION = "v5.0.31";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -72,6 +72,8 @@
     hvacDeviceFilter: "전체",
     hvacOduFilter: "전체",
     hvacPollTimer: null,
+    hvacAutoRefreshTimer: null,
+    hvacFollowupTimer: null,
     hvacActiveJobs: [],
     hvacModalUnit: null,
     hvacSelectMode: false,
@@ -529,8 +531,11 @@
     if (tabName === "schedule" && !state.scheduleLoaded) {
       loadTodaySchedule(false);
     }
-    if (tabName === "hvac" && (!state.hvacLoaded || (Date.now() - (state.hvacLoadedAt || 0)) > 25000)) {
-      loadHvacStatus(state.hvacLoaded);
+    if (tabName === "hvac") {
+      if (!state.hvacLoaded || (Date.now() - (state.hvacLoadedAt || 0)) > 15000) {
+        loadHvacStatus(state.hvacLoaded);
+      }
+      if (typeof ensureHvacAutoRefreshTimer === "function") ensureHvacAutoRefreshTimer();
     }
   }
 
@@ -2169,10 +2174,17 @@
         }),
       });
       if (!(state.hvacActiveJobs || []).some((j) => j.commandId === res.command_id)) {
+        const actLbl = payload.power
+          ? String(payload.power).toUpperCase()
+          : (payload.settemp !== undefined && payload.settemp !== null && payload.settemp !== ""
+              ? `${payload.settemp}°C`
+              : (payload.mode || "설정"));
         state.hvacActiveJobs.push({
           commandId: res.command_id,
           label: summaryLabel,
           targetKey,
+          unitIds: [...unitIds],
+          actionLabel: actLbl,
           startedAt: Date.now(),
           status: "PENDING",
           executedAt: "",
@@ -2183,6 +2195,7 @@
         }
       }
       renderHvacJobsBanner();
+      if (state.hvacData) renderHvacTab();
       showToast(`❄️ [${summaryLabel}] 제어 명령 접수됨`);
       scheduleHvacJobsPoll();
     } catch (err) {
@@ -2192,6 +2205,28 @@
       }
       showToast(`❌ ${err.message}`);
     }
+  }
+
+  function getPendingHvacActionLabel(unitId) {
+    const uid = String(unitId || "").trim();
+    if (!uid) return "";
+    const pending = (state.hvacActiveJobs || []).filter((j) => j.status === "PENDING");
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      const ids = Array.isArray(pending[i].unitIds) ? pending[i].unitIds : [];
+      if (ids.includes(uid) || ids.includes("__ALL_ON__") || ids.includes("__ALL_FORCE__")) {
+        return String(pending[i].actionLabel || "제어");
+      }
+    }
+    return "";
+  }
+
+  function ensureHvacAutoRefreshTimer() {
+    if (state.hvacAutoRefreshTimer) return;
+    state.hvacAutoRefreshTimer = setInterval(() => {
+      if (state.tab !== "hvac" || !state.authenticated || document.hidden || state.hvacSelectMode) return;
+      if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING")) return;
+      loadHvacStatus(false);
+    }, 30000);
   }
 
   function scheduleHvacJobsPoll() {
@@ -2226,6 +2261,13 @@
       renderHvacJobsBanner();
       if (anyFinished) {
         loadHvacStatus(true);
+        if (state.hvacFollowupTimer) clearTimeout(state.hvacFollowupTimer);
+        state.hvacFollowupTimer = setTimeout(() => {
+          state.hvacFollowupTimer = null;
+          if (state.tab === "hvac" && state.authenticated && !document.hidden) {
+            loadHvacStatus(true);
+          }
+        }, 5000);
       }
       if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING")) {
         scheduleHvacJobsPoll();
@@ -2536,13 +2578,17 @@
               : (isOffline ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 5px;margin-left:4px;">연결불가</span>` : "");
             const schedBadge = u.scheduled ? `<span class="hvac-sched-tag">⏰예약</span>` : "";
             const oduTag = u.odu && u.odu !== "-" ? ` · ${esc(u.odu)}` : "";
+            const pendAct = typeof getPendingHvacActionLabel === "function" ? getPendingHvacActionLabel(u.id) : "";
+            const pendBadge = pendAct
+              ? ` <span style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;border-radius:2px;padding:1px 5px;font-size:10px;font-weight:700;">📡 ${esc(pendAct)} 전송중</span>`
+              : "";
             const chkHtml = state.hvacSelectMode
               ? `<input type="checkbox" class="hvac-unit-chk" data-id="${esc(u.id)}" aria-label="${esc(u.name)} 선택" ${isSel ? "checked" : ""} />`
               : "";
             return `<div class="hvac-unit-pill${isSel ? " is-selected" : ""}" style="${errStyle}">
               ${chkHtml}
               <div style="min-width:0;flex:1;">
-                <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${schedBadge}${errBadge}</div>
+                <div><b>${esc(u.name)}</b> <span style="color:#64748B;">(${esc(u.unit_type)}${oduTag})</span>${schedBadge}${errBadge}${pendBadge}</div>
                 <div style="font-size:10.5px;color:#475569;"><b style="color:${u.power === "ON" ? "#166534" : (isOffline ? "#B91C1C" : "#64748B")};">${isOffline ? "연결불가" : esc(u.power)}</b> · ${esc(u.mode)} · ${esc(u.fan)} · ${u.room_temp ?? "-"}°C (설정 ${u.set_temp ?? "-"}°C)</div>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">

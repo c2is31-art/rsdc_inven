@@ -4091,7 +4091,7 @@ def _is_excluded_hvac_unit(uid: str, name: str = "") -> bool:
 
 _HVAC_SNAP_LOCK = threading.Lock()
 _HVAC_SNAP_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
-_HVAC_SNAP_TTL_SEC = 25.0
+_HVAC_SNAP_TTL_SEC = 10.0
 
 
 LG_HVAC_ERROR_GUIDE: Dict[str, Dict[str, str]] = {
