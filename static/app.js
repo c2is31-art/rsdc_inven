@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.32";
+  const CLIENT_APP_VERSION = "v5.0.33";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";

@@ -3541,10 +3541,74 @@ def _find_to_worksheet_for_date(sh: Any, target_dt: datetime) -> Tuple[Optional[
     return None, mmdd
 
 
+def _load_to_sheet_via_public_csv(target_dt: datetime) -> Tuple[List[List[str]], str]:
+    """서비스 계정 공유 권한이 없는 외부 배포(Render 등)에서도 링크 공유된 TO 시트 최신 탭 CSV를 직접 조회합니다."""
+    if not TEACHER_TO_STATUS_SHEET_ID:
+        return [], ""
+    mmdd = f"{target_dt.month:02d}{target_dt.day:02d}"
+    md_slash = f"{target_dt.month}/{target_dt.day}"
+    html_url = f"https://docs.google.com/spreadsheets/d/{TEACHER_TO_STATUS_SHEET_ID}/htmlview"
+    resp = requests.get(html_url, timeout=6)
+    if resp.status_code != 200 or not resp.text:
+        return [], ""
+
+    pairs = re.findall(
+        r'items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:\s*"[^"]*gid=(\d+)"',
+        resp.text,
+    )
+    if not pairs:
+        return [], ""
+
+    matched_name = ""
+    matched_gid = ""
+    for raw_nm, gid_v in pairs:
+        wt = str(raw_nm or "").strip()
+        if wt == mmdd:
+            matched_name, matched_gid = wt, gid_v
+            break
+    if not matched_gid:
+        for raw_nm, gid_v in pairs:
+            wt = str(raw_nm or "").strip()
+            if wt.replace("-", "").replace("/", "") == mmdd or md_slash in wt:
+                matched_name, matched_gid = wt, gid_v
+                break
+    if not matched_gid:
+        return [], ""
+
+    csv_url = f"https://docs.google.com/spreadsheets/d/{TEACHER_TO_STATUS_SHEET_ID}/export?format=csv&gid={matched_gid}"
+    csv_resp = requests.get(csv_url, timeout=8)
+    if csv_resp.status_code != 200 or not csv_resp.content:
+        return [], ""
+    text = csv_resp.content.decode("utf-8-sig", errors="replace")
+    rows = list(csv.reader(io.StringIO(text)))
+    return rows, matched_name
+
+
+def _mirror_to_materials_async(target_dt: datetime, t_date_iso: str, records: List[Dict[str, str]]) -> None:
+    """통합DB › 조교TO_자료종류 백업 시트 동기화를 백그라운드로 실행해 API 응답 지연을 막습니다."""
+    def _worker() -> None:
+        try:
+            existing = read_ws_df(SHEET_TO_MATERIALS, TO_MATERIALS_COLUMNS)
+            keep_rows: List[Dict[str, str]] = []
+            if existing is not None and not existing.empty:
+                cutoff_iso = (target_dt - timedelta(days=21)).strftime("%Y-%m-%d")
+                for _, er in existing.iterrows():
+                    d_val = str(er.get("대상일자") or "").strip()
+                    if d_val and d_val != t_date_iso and d_val >= cutoff_iso:
+                        keep_rows.append({c: str(er.get(c) or "") for c in TO_MATERIALS_COLUMNS})
+            all_rows = keep_rows + [{c: str(r.get(c) or "") for c in TO_MATERIALS_COLUMNS} for r in records]
+            if all_rows:
+                overwrite_ws_df(SHEET_TO_MATERIALS, pd.DataFrame(all_rows), TO_MATERIALS_COLUMNS)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name="to_mat_mirror", daemon=True).start()
+
+
 def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) -> Dict[str, Any]:
     """
-    `2026 교무 조교 TO현황` 시트에서 지정 날짜 탭(MMDD)의 수업별 `자료종류`를 로드합니다.
-    1) 원본 구글 시트(1oVgYTYq7nm1u2BZ8q_mp8GZYzr8PWbnD2d-lAav5P68) 실시간 조회
+    `2026 교무 조교 TO현황` 시트에서 지정 날짜 탭(MMDD)의 수업별 `자료종류`·`지정조교`를 로드합니다.
+    1) 원본 구글 시트(1oVgYTYq7nm1u2BZ8q_mp8GZYzr8PWbnD2d-lAav5P68) 실시간 조회 (gspread -> 링크 CSV 폴백)
     2) 러셀대치_통합DB › 조교TO_자료종류 시트/로컬 캐시
     3) 번들 JSON 스냅샷(app/data/to_materials_snapshot.json)
     """
@@ -3561,7 +3625,7 @@ def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) ->
     source = "unavailable"
     synced_at = ""
 
-    # 1) 원본 시트 실시간 조회
+    # 1) 원본 시트 실시간 조회 (Service Account)
     bundle = get_google_bundle()
     if bundle and bundle.get("gc") is not None and TEACHER_TO_STATUS_SHEET_ID:
         try:
@@ -3573,22 +3637,23 @@ def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) ->
                 records = _parse_to_material_matrix(vals, t_date_iso, tab_name)
                 source = "source_gsheet_live"
                 synced_at = get_kst_now()
-                try:
-                    existing = read_ws_df(SHEET_TO_MATERIALS, TO_MATERIALS_COLUMNS)
-                    keep_rows: List[Dict[str, str]] = []
-                    if existing is not None and not existing.empty:
-                        cutoff_iso = (target_dt - timedelta(days=21)).strftime("%Y-%m-%d")
-                        for _, er in existing.iterrows():
-                            d_val = str(er.get("대상일자") or "").strip()
-                            if d_val and d_val != t_date_iso and d_val >= cutoff_iso:
-                                keep_rows.append({c: str(er.get(c) or "") for c in TO_MATERIALS_COLUMNS})
-                    all_rows = keep_rows + [{c: str(r.get(c) or "") for c in TO_MATERIALS_COLUMNS} for r in records]
-                    if all_rows:
-                        overwrite_ws_df(SHEET_TO_MATERIALS, pd.DataFrame(all_rows), TO_MATERIALS_COLUMNS)
-                except Exception:
-                    pass
         except Exception:
             records = []
+
+    # 1-b) Render 등 SA 공유 권한이 없을 때 링크 공유 CSV 실시간 조회
+    if source == "unavailable" and TEACHER_TO_STATUS_SHEET_ID:
+        try:
+            csv_vals, csv_tab = _load_to_sheet_via_public_csv(target_dt)
+            if csv_vals:
+                tab_name = csv_tab or mmdd_default
+                records = _parse_to_material_matrix(csv_vals, t_date_iso, tab_name)
+                source = "source_csv_live"
+                synced_at = get_kst_now()
+        except Exception:
+            records = []
+
+    if source in ("source_gsheet_live", "source_csv_live") and records:
+        _mirror_to_materials_async(target_dt, t_date_iso, records)
 
     # 2) 러셀대치_통합DB › 조교TO_자료종류 폴백
     if source == "unavailable":
@@ -3598,7 +3663,8 @@ def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) ->
                 sub = df_m[df_m["대상일자"].astype(str).str.strip() == t_date_iso]
                 if not sub.empty:
                     records = [{c: str(r.get(c) or "").strip() for c in TO_MATERIALS_COLUMNS} for _, r in sub.iterrows()]
-                    tab_name = str(records[0].get("탭명") or mmdd_default)
+                    raw_tn = str(records[0].get("탭명") or mmdd_default).strip()
+                    tab_name = raw_tn.zfill(4) if (raw_tn.isdigit() and len(raw_tn) == 3) else raw_tn
                     synced_at = str(records[0].get("갱신일시") or "")
                     source = "ops_db_sheet"
         except Exception:

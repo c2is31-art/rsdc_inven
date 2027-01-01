@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.32", idx_html)
+        self.assertIn("/static/app.js?v=5.0.33", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.32", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.33", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1320,6 +1320,42 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertEqual(len(parsed_only), 1)
         self.assertEqual(parsed_only[0]["조교"], "박조교")
         self.assertEqual(parsed_only[0]["자료종류"], "")
+
+        # 서비스 계정 권한이 없는 외부 서버(Render) 환경에서 htmlview+CSV 실시간 폴백 검증
+        from datetime import datetime
+        from unittest.mock import MagicMock
+
+        html_sample = 'items.push({name: "0102", pageUrl: "https:\\/\\/docs.google.com\\/spreadsheets\\/d\\/abc\\/htmlview?gid=150538204#gid=150538204"});'
+        csv_sample = "\n".join([
+            ",1/2(토),,,,,,",
+            ",,구분,,,6층,,",
+            ",,,,,601,602,603",
+            ",,오후,강사,,박석준,최적,",
+            ",,,조교,,,박조교,",
+            ",,,자료,,,",
+        ])
+
+        def _fake_req_get(url, timeout=8):
+            m = MagicMock(status_code=200)
+            if "htmlview" in url:
+                m.text = html_sample
+                m.content = html_sample.encode("utf-8")
+            else:
+                m.text = csv_sample
+                m.content = csv_sample.encode("utf-8")
+            return m
+
+        fake_gc = MagicMock()
+        fake_gc.open_by_key.side_effect = PermissionError("SA not shared")
+        with (
+            patch.object(sheets_service, "get_google_bundle", return_value={"gc": fake_gc}),
+            patch.object(sheets_service.requests, "get", side_effect=_fake_req_get),
+            patch.object(sheets_service, "_mirror_to_materials_async"),
+        ):
+            csv_res = sheets_service.load_to_class_materials(datetime(2027, 1, 2), force_refresh=True)
+        self.assertEqual(csv_res["source"], "source_csv_live")
+        self.assertEqual(csv_res["tab_name"], "0102")
+        self.assertEqual(csv_res["records"][0]["조교"], "박조교")
 
         root = Path(__file__).resolve().parents[1]
         idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
