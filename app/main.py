@@ -82,8 +82,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.33"
-APP_UPDATED_AT = "2027-01-01 22:40 KST"
+APP_VERSION = "v5.0.34"
+APP_UPDATED_AT = "2027-01-01 22:45 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 _NO_CACHE_HEADERS: Dict[str, str] = {
     "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -482,6 +482,7 @@ def get_inventory(request: Request, token: str = Query(default="")):
 @app.get("/api/schedule/today")
 def get_today_schedule(
     request: Request,
+    response: Response,
     target_date: str = Query(default=""),
     refresh: bool = Query(default=False),
     token: str = Query(default=""),
@@ -490,6 +491,8 @@ def get_today_schedule(
     hdr_tok = request.headers.get("X-RSDC-Auth", "")
     if not _verify_auth_credentials(token=token, header_token=hdr_tok):
         raise HTTPException(status_code=401, detail="당일 수업·강의실 조회는 직원·조교 인증이 필요합니다.")
+    for hk, hv in _NO_CACHE_HEADERS.items():
+        response.headers[hk] = hv
     return get_daily_classroom_schedule(target_date_str=target_date, force_refresh=bool(refresh))
 
 

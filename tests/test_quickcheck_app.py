@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.33", idx_html)
+        self.assertIn("/static/app.js?v=5.0.34", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.33", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.34", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1360,6 +1360,11 @@ class QuickCheckRegressionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
         app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+        ss_src = (root / "app" / "sheets_service.py").read_text(encoding="utf-8")
+        for sym in ("ensureScheduleAutoRefreshTimer", "scheduleLastSig", 'cache: "no-store"'):
+            self.assertIn(sym, app_js)
+        self.assertIn(") < 15.0):", ss_src)
+        self.assertIn(") < 30.0):", ss_src)
         self.assertIn("setupMaterialBox", idx_html)
         self.assertIn("setupMaterialBox", app_js)
         self.assertIn("sched-tag-material", app_js)

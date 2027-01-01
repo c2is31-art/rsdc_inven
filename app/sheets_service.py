@@ -2380,7 +2380,7 @@ def load_signage_schedule_rows(force_refresh: bool = False) -> Tuple[List[Dict[s
     """
     now_ts = time.time()
     cached_rows = _SIGNAGE_SCHEDULE_CACHE.get("rows")
-    if not force_refresh and cached_rows and (now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0) < 180.0):
+    if not force_refresh and cached_rows and (now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0) < 30.0):
         return list(cached_rows), str(_SIGNAGE_SCHEDULE_CACHE.get("source") or ""), str(_SIGNAGE_SCHEDULE_CACHE.get("fetched_at") or "")
 
     rows_norm: List[Dict[str, str]] = []
@@ -3617,7 +3617,7 @@ def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) ->
     now_ts = time.time()
     with _TO_MATERIALS_LOCK:
         cached = _TO_MATERIALS_CACHE.get(t_date_iso)
-        if not force_refresh and cached and (now_ts - float(cached.get("ts") or 0.0) < 180.0):
+        if not force_refresh and cached and (now_ts - float(cached.get("ts") or 0.0) < 15.0):
             return dict(cached["payload"])
 
     records: List[Dict[str, str]] = []

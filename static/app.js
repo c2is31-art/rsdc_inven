@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.33";
+  const CLIENT_APP_VERSION = "v5.0.34";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -59,6 +59,9 @@
     scheduleSetupOnlyPending: false,
     setupModalClass: null,
     scheduleLoaded: false,
+    scheduleLoadedAt: 0,
+    scheduleAutoRefreshTimer: null,
+    scheduleLastSig: "",
     hvacLoaded: false,
     hvacLoadedAt: 0,
     hvacData: null,
@@ -410,7 +413,7 @@
   async function apiFetch(url, options = {}) {
     const headers = Object.assign({}, options.headers || {});
     if (state.authToken) headers["X-RSDC-Auth"] = state.authToken;
-    const resp = await fetch(url, Object.assign({}, options, { headers }));
+    const resp = await fetch(url, Object.assign({ cache: "no-store" }, options, { headers }));
     if (!resp.ok) {
       let detail = `HTTP ${resp.status}`;
       try {
@@ -528,8 +531,13 @@
     submitBar.classList.toggle("hidden", tabName !== "audit" || !state.authenticated);
     if (typeof syncHvacMultiBar === "function") syncHvacMultiBar();
 
-    if (tabName === "schedule" && !state.scheduleLoaded) {
-      loadTodaySchedule(false);
+    if (tabName === "schedule") {
+      if (!state.scheduleLoaded) {
+        loadTodaySchedule(false);
+      } else if ((Date.now() - (state.scheduleLoadedAt || 0)) > 15000) {
+        loadTodaySchedule(false, { silent: true });
+      }
+      if (typeof ensureScheduleAutoRefreshTimer === "function") ensureScheduleAutoRefreshTimer();
     }
     if (tabName === "hvac") {
       if (!state.hvacLoaded || (Date.now() - (state.hvacLoadedAt || 0)) > 15000) {
@@ -1455,29 +1463,59 @@
     loadTodaySchedule(false);
   }
 
-  async function loadTodaySchedule(forceRefresh = false) {
+  function ensureScheduleAutoRefreshTimer() {
+    if (state.scheduleAutoRefreshTimer) return;
+    state.scheduleAutoRefreshTimer = setInterval(() => {
+      if (state.tab !== "schedule" || !state.authenticated || document.hidden) return;
+      const modal = $("classSetupModal");
+      if (modal && !modal.classList.contains("hidden")) return;
+      loadTodaySchedule(false, { silent: true });
+    }, 20000);
+  }
+
+  async function loadTodaySchedule(forceRefresh = false, opts = {}) {
     if (!state.authenticated) {
       openAuthModal();
       return;
     }
+    const silent = Boolean(opts && opts.silent);
     ensurePortraitsLoaded();
     const targetD = state.scheduleDate || ($("scheduleDateInput") && $("scheduleDateInput").value) || getTodayKstIso() || state.today;
     state.scheduleDate = targetD;
     if ($("scheduleDateInput")) $("scheduleDateInput").value = targetD;
 
     const listBox = $("scheduleListContainer");
-    if (listBox) {
+    if (listBox && (!silent || !state.scheduleData)) {
       listBox.innerHTML = `<div class="card" style="text-align:center;color:#64748B;padding:20px;">📡 강의실 배정표 수업 데이터를 불러오는 중...</div>`;
     }
 
     try {
       const qs = new URLSearchParams({ target_date: targetD, refresh: forceRefresh ? "true" : "false" });
       const res = await apiFetch(`/api/schedule/today?${qs.toString()}`);
+      const sig = JSON.stringify({
+        d: res.target_date,
+        m: res.material_summary,
+        s: res.setup_summary,
+        c: (res.classes || []).map((x) => [
+          x.강의실_표준,
+          x.선생님,
+          x.수업시간,
+          x.비고,
+          x.status,
+          x.assigned_assistant || "",
+          x.material_info || null,
+          x.setup_status || null,
+        ]),
+      });
       state.scheduleData = res;
       state.scheduleLoaded = true;
-      renderScheduleTab();
+      state.scheduleLoadedAt = Date.now();
+      if (!silent || sig !== state.scheduleLastSig) {
+        state.scheduleLastSig = sig;
+        renderScheduleTab();
+      }
     } catch (err) {
-      if (listBox) {
+      if (listBox && !silent) {
         listBox.innerHTML = `<div class="card" style="color:#DC2626;font-weight:700;">❌ 수업 시간표 조회 실패: ${esc(err.message)}</div>`;
       }
     }
