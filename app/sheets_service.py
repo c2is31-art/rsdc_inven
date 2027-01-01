@@ -3424,6 +3424,30 @@ def _parse_to_material_matrix(
     cur_slot = ""
     cur_teachers: Dict[int, str] = {}
     cur_assistants: Dict[int, str] = {}
+    cur_emitted_cols: set = set()
+
+    def _flush_unemitted_assistants() -> None:
+        if not cur_assistants:
+            return
+        slot_val = cur_slot or "기타"
+        for c_idx, rm_std in col_room_map.items():
+            if c_idx in cur_emitted_cols:
+                continue
+            asst_val = str(cur_assistants.get(c_idx) or "").strip()
+            if not asst_val:
+                continue
+            records.append({
+                "대상일자": target_date_iso,
+                "탭명": tab_name,
+                "시간대": slot_val,
+                "층": col_floor_map.get(c_idx, ""),
+                "강의실_표준": rm_std,
+                "강사명": cur_teachers.get(c_idx, ""),
+                "자료종류": "",
+                "조교": asst_val,
+                "갱신일시": now_s,
+            })
+            cur_emitted_cols.add(c_idx)
 
     for r_idx in range(room_row_idx + 1, len(values)):
         row = values[r_idx]
@@ -3433,14 +3457,20 @@ def _parse_to_material_matrix(
 
         for c_idx in range(min(5, len(row))):
             txt = str(row[c_idx] or "").strip()
+            new_slot = ""
             if "오전" in txt:
-                cur_slot = "오전"
-                break
-            if "오후" in txt:
-                cur_slot = "오후"
-                break
-            if "저녁" in txt:
-                cur_slot = "저녁"
+                new_slot = "오전"
+            elif "오후" in txt:
+                new_slot = "오후"
+            elif "저녁" in txt:
+                new_slot = "저녁"
+            if new_slot:
+                if cur_slot and cur_slot != new_slot:
+                    _flush_unemitted_assistants()
+                    cur_teachers = {}
+                    cur_assistants = {}
+                    cur_emitted_cols = set()
+                cur_slot = new_slot
                 break
 
         lbl = str(row[3] if len(row) > 3 else "").strip()
@@ -3448,8 +3478,10 @@ def _parse_to_material_matrix(
             lbl = next((str(row[i] or "").strip() for i in (1, 2, 4) if i < len(row) and str(row[i] or "").strip()), "")
 
         if lbl == "강사":
+            _flush_unemitted_assistants()
             cur_teachers = {}
             cur_assistants = {}
+            cur_emitted_cols = set()
             for c_idx in col_room_map:
                 if c_idx < len(row):
                     t_raw = str(row[c_idx] or "").strip()
@@ -3463,7 +3495,8 @@ def _parse_to_material_matrix(
             slot_val = cur_slot or "기타"
             for c_idx, rm_std in col_room_map.items():
                 mat_val = str(row[c_idx] or "").strip() if c_idx < len(row) else ""
-                if not mat_val:
+                asst_val = str(cur_assistants.get(c_idx) or "").strip()
+                if not mat_val and not asst_val:
                     continue
                 records.append({
                     "대상일자": target_date_iso,
@@ -3473,10 +3506,12 @@ def _parse_to_material_matrix(
                     "강의실_표준": rm_std,
                     "강사명": cur_teachers.get(c_idx, ""),
                     "자료종류": mat_val,
-                    "조교": cur_assistants.get(c_idx, ""),
+                    "조교": asst_val,
                     "갱신일시": now_s,
                 })
+                cur_emitted_cols.add(c_idx)
 
+    _flush_unemitted_assistants()
     return records
 
 
@@ -3963,6 +3998,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
     email_linked_cnt = 0
     email_missing_cnt = 0
     mat_matched_cnt = 0
+    asst_matched_cnt = 0
     for it in matched:
         t_name = str(it.get("선생님") or "").strip()
         subj = str(it.get("과목") or "").strip()
@@ -3975,15 +4011,22 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         mat_hit = mat_by_slot_room.get((slot_lbl, room_lbl))
         if mat_hit is None and t_name:
             mat_hit = mat_by_slot_teacher.get((slot_lbl, _norm_teacher_key_parking(t_name)))
-        if mat_hit and str(mat_hit.get("자료종류") or "").strip():
+        mat_type_val = str((mat_hit or {}).get("자료종류") or "").strip()
+        to_asst_val = str((mat_hit or {}).get("조교") or "").strip()
+        if mat_hit and (mat_type_val or to_asst_val):
             it["material_info"] = {
-                "material_type": str(mat_hit.get("자료종류") or "").strip(),
-                "to_assistant": str(mat_hit.get("조교") or "").strip(),
+                "material_type": mat_type_val,
+                "to_assistant": to_asst_val,
                 "tab_name": str(mat_hit.get("탭명") or to_mat_bundle.get("tab_name") or "").strip(),
                 "matched": True,
             }
+            if to_asst_val:
+                it["assigned_assistant"] = to_asst_val
             if not is_canceled:
-                mat_matched_cnt += 1
+                if mat_type_val:
+                    mat_matched_cnt += 1
+                if to_asst_val:
+                    asst_matched_cnt += 1
 
         if is_valid_cls and t_name:
             guide = build_teacher_setup_guide(t_name, subj, setup_bundle)
@@ -4032,6 +4075,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
     }
     material_summary = {
         "matched_count": mat_matched_cnt,
+        "assistant_matched_count": asst_matched_cnt,
         "tab_name": to_mat_bundle.get("tab_name", ""),
         "source": to_mat_bundle.get("source", "unavailable"),
         "synced_at": to_mat_bundle.get("synced_at", ""),

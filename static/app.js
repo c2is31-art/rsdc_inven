@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.31";
+  const CLIENT_APP_VERSION = "v5.0.32";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -1526,6 +1526,10 @@
     if (c.material_info && c.material_info.material_type) {
       out.push(['sched-tag-material', `📚 자료 ${c.material_info.material_type}`]);
     }
+    const asstName = String(c.assigned_assistant || (c.material_info && c.material_info.to_assistant) || "").trim();
+    if (asstName) {
+      out.push(['sched-tag-assistant', `👤 ${asstName}`]);
+    }
     return out
       .map(([cls, lbl]) => `<span class="sched-tag ${cls}">${esc(lbl)}</span>`)
       .join("");
@@ -1616,18 +1620,8 @@
       const aeTag = Number(aeSum.linked || 0) > 0 ? ` · 📧 출석부메일 ${aeSum.linked}건` : "";
       const matSum = data.material_summary || {};
       const matTag = Number(matSum.matched_count || 0) > 0 ? ` · 📚 자료 ${matSum.matched_count}건` : "";
-      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건${aeTag}${matTag})`;
-    }
-    const parkBanner = $("scheduleParkingBanner");
-    if (parkBanner) {
-      const sp = data.special_parking_summary || {};
-      if (Number(sp.target_teachers || 0) > 0) {
-        parkBanner.innerHTML = `🚘 <b>수업일 자동 무한할인권</b> (특강·슬롯대기 정규): 대상 <b>${sp.target_teachers}명</b> · 등록완료 <b style="color:#166534;">${sp.registered || 0}</b> · 입차대기 <b>${sp.waiting || 0}</b> · 번호미입력 <b style="color:#B45309;">${sp.no_plate || 0}</b>`;
-        parkBanner.classList.remove("hidden");
-      } else {
-        parkBanner.classList.add("hidden");
-        parkBanner.textContent = "";
-      }
+      const asstTag = Number(matSum.assistant_matched_count || 0) > 0 ? ` · 👤 지정조교 ${matSum.assistant_matched_count}건` : "";
+      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건${aeTag}${matTag}${asstTag})`;
     }
     const setupBanner = $("scheduleSetupBanner");
     if (setupBanner) {
@@ -1711,20 +1705,19 @@
                   </div>`;
               })()}
               ${(() => {
-                const pk = c.parking_info;
-                if (!pk) return "";
-                let bg = "#F8FAFC", bd = "#E2E8F0", fg = "#475569", icon = "🅿️";
-                if (pk.status === "registered") { bg = "#F0FDF4"; bd = "#BBF7D0"; fg = "#166534"; icon = "✅"; }
-                else if (pk.status === "waiting") { bg = "#EFF6FF"; bd = "#BFDBFE"; fg = "#1D4ED8"; icon = "⏳"; }
-                else if (pk.status === "no_plate") { bg = "#FFFBEB"; bd = "#FDE68A"; fg = "#92400E"; icon = "⚠️"; }
-                else if (pk.status === "regular_unregistered") { bg = "#FFF7ED"; bd = "#FED7AA"; fg = "#9A3412"; icon = "🅿️"; }
-                const needsInput = pk.status === "no_plate" || pk.status === "regular_unregistered";
-                const btnHtml = pk.can_register
-                  ? `<button type="button" class="hvac-mini-btn sched-plate-btn" style="min-height:26px;padding:0 8px;font-size:11px;flex-shrink:0;" data-teacher="${esc(c.선생님 || "")}" data-subject="${esc(c.과목 || "")}" data-tag="${esc(c.비고 || "")}">${needsInput ? "✏️ 무한할인 입력" : "✏️ 변경"}</button>`
-                  : "";
-                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;padding:5px 7px;border-radius:2px;background:${bg};border:1px solid ${bd};color:${fg};font-size:11.5px;font-weight:700;">
-                  <span>${icon} ${esc(pk.label || "")}</span>
-                  ${btnHtml}
+                if (isCanceled) return "";
+                const asstName = String(c.assigned_assistant || (c.material_info && c.material_info.to_assistant) || "").trim();
+                const matType = String((c.material_info && c.material_info.material_type) || "").trim();
+                if (!asstName) {
+                  if (!c.setup_id) return "";
+                  return `<div class="sched-asst-box is-missing">
+                    <span>👤 <b>지정조교:</b> 미배정 (TO시트 공란)</span>
+                    ${matType ? `<span>📚 자료 ${esc(matType)}</span>` : ""}
+                  </div>`;
+                }
+                return `<div class="sched-asst-box">
+                  <span>👤 <b>지정조교:</b> ${esc(asstName)}</span>
+                  ${matType ? `<span>📚 자료 ${esc(matType)}</span>` : ""}
                 </div>`;
               })()}
               ${(() => {
@@ -1776,41 +1769,6 @@
           const ids = JSON.parse(btn.dataset.ids || "[]");
           if (!confirm(`[${room}] 에어컨 ${ids.length}대 전원을 ${act} 할까요?`)) return;
           submitHvacControl(ids, `${room} 수업준비 ${act}`, { power: act });
-        });
-      });
-
-      box.querySelectorAll(".sched-plate-btn").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const tName = (btn.dataset.teacher || "").trim();
-          const subj = (btn.dataset.subject || "").trim();
-          const spTag = (btn.dataset.tag || "특강").trim();
-          const actor = (state.userName || $("auditorNameInput")?.value || "").trim();
-          if (!isValidRealName(actor)) {
-            openAuthModal(true);
-            showToast("⚠️ 차량번호 등록 전 작업자 실명을 먼저 등록해 주세요.");
-            return;
-          }
-          const inputPlate = prompt(`[수업일 자동 무한할인권] ${tName} 강사 차량번호를 입력하세요.\n(특강 · 슬롯부족 정규강사 지원 | 예: 12가3456 · 공백 없이)`, "");
-          if (inputPlate === null) return;
-          const cleanPlate = inputPlate.replace(/\s+/g, "").trim();
-          if (!cleanPlate) return;
-          try {
-            const resp = await apiFetch("/api/parking/special-teacher/plate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                teacher_name: tName,
-                plate: cleanPlate,
-                subject: subj,
-                special_tag: spTag,
-                actor,
-              }),
-            });
-            showToast(`✅ ${resp.message || "차량번호 등록 완료"}`);
-            await loadTodaySchedule(true);
-          } catch (err) {
-            alert(`❌ 등록 불가: ${err.message}`);
-          }
         });
       });
 

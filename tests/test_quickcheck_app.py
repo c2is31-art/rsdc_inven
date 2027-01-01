@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.31", idx_html)
+        self.assertIn("/static/app.js?v=5.0.32", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.31", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.32", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1302,8 +1302,24 @@ class QuickCheckRegressionTests(unittest.TestCase):
             sched = sheets_service.get_daily_classroom_schedule("2027-01-02", force_refresh=True)
 
         self.assertEqual(sched["material_summary"]["matched_count"], 2)
+        self.assertEqual(sched["material_summary"]["assistant_matched_count"], 1)
         self.assertEqual(sched["classes"][0]["material_info"]["material_type"], "5종")
+        self.assertEqual(sched["classes"][0]["assigned_assistant"], "김조교")
         self.assertEqual(sched["classes"][1]["material_info"]["material_type"], "4종")
+
+        # 자료종류가 비어있고 조교만 기재된 행도 지정조교로 추출되는지 검증
+        asst_only_matrix = [
+            ["", "1/2(토)", "", "", "", "", "", ""],
+            ["", "", "구분", "", "", "6층", "", ""],
+            ["", "", "", "", "", "601", "602", "603"],
+            ["", "", "오후\n13:00\n17:00", "강사", "", "박석준", "최적", ""],
+            ["", "", "", "조교", "", "", "박조교", ""],
+            ["", "", "", "자료", "", "", "", ""],
+        ]
+        parsed_only = sheets_service._parse_to_material_matrix(asst_only_matrix, "2027-01-02", "0102")
+        self.assertEqual(len(parsed_only), 1)
+        self.assertEqual(parsed_only[0]["조교"], "박조교")
+        self.assertEqual(parsed_only[0]["자료종류"], "")
 
         root = Path(__file__).resolve().parents[1]
         idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -1311,6 +1327,10 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("setupMaterialBox", idx_html)
         self.assertIn("setupMaterialBox", app_js)
         self.assertIn("sched-tag-material", app_js)
+        self.assertIn("sched-asst-box", app_js)
+        self.assertNotIn("scheduleParkingBanner", idx_html)
+        self.assertNotIn("scheduleParkingBanner", app_js)
+        self.assertNotIn("sched-plate-btn", app_js)
 
     def test_hvac_stage1_sync_ttl_pending_badge_and_auto_refresh(self) -> None:
         from pathlib import Path

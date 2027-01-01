@@ -1365,6 +1365,26 @@ textarea {
 .sched-tag-violet { background: #ede9fe; border-color: #c4b5fd; color: #6d28d9; }
 .sched-tag-teal { background: #ccfbf1; border-color: #5eead4; color: #0f766e; }
 .sched-tag-material { background: #e0e7ff; border-color: #a5b4fc; color: #1e40af; }
+.sched-tag-assistant { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.sched-asst-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 7px;
+  border-radius: 2px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.sched-asst-box.is-missing {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #64748b;
+}
 .sched-material-box {
   margin-bottom: 8px;
   padding: 6px 9px;
