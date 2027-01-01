@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.27", idx_html)
+        self.assertIn("/static/app.js?v=5.0.28", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.27", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.28", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1220,6 +1220,49 @@ class QuickCheckRegressionTests(unittest.TestCase):
             "pageshow",
         ):
             self.assertIn(sym, app_js)
+
+    def test_hvac_mobile_grouping_split_and_batch_select_ui(self) -> None:
+        from pathlib import Path
+        from app import sheets_service
+
+        rows = pd.DataFrame([
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "67F-27", "컨트롤러": "5·6·7층 AC SMART", "층": "6층", "그룹명": "6층강의실", "기기명": "601-1", "기기유형": "실내기", "실외기": "실외기4", "전원": "OFF", "운전모드": "냉방", "현재온도(°C)": "22", "설정온도(°C)": "23", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "67F-29", "컨트롤러": "5·6·7층 AC SMART", "층": "6층", "그룹명": "6층강의실", "기기명": "602-1", "기기유형": "실내기", "실외기": "실외기4", "전원": "OFF", "운전모드": "냉방", "현재온도(°C)": "22", "설정온도(°C)": "23", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "67F-31", "컨트롤러": "5·6·7층 AC SMART", "층": "6층", "그룹명": "6층강의실", "기기명": "603-1", "기기유형": "실내기", "실외기": "실외기4", "전원": "OFF", "운전모드": "냉방", "현재온도(°C)": "22", "설정온도(°C)": "23", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "67F-47", "컨트롤러": "5·6·7층 AC SMART", "층": "7층", "그룹명": "7층강의실", "기기명": "705", "기기유형": "실내기", "실외기": "실외기5", "전원": "ON", "운전모드": "냉방", "현재온도(°C)": "23", "설정온도(°C)": "23", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "67F-49", "컨트롤러": "5·6·7층 AC SMART", "층": "7층", "그룹명": "7층교무실", "기기명": "교무팀1", "기기유형": "실내기", "실외기": "실외기4", "전원": "OFF", "운전모드": "냉방", "현재온도(°C)": "22", "설정온도(°C)": "23", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "34F-12.00.01", "컨트롤러": "3·4층 삼성 DMS2", "층": "3층", "그룹명": "3층 전열교환기", "기기명": "3-1관01", "기기유형": "전열교환기", "실외기": "전열교환기", "전원": "OFF", "운전모드": "전열환기", "현재온도(°C)": "22", "설정온도(°C)": "22", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+            {"갱신일시": "2027-01-01 17:40:00", "주소_ID": "34F-13.00.04", "컨트롤러": "3·4층 삼성 DMS2", "층": "4층", "그룹명": "4층 강의실·사무실 전열교환기", "기기명": "강의실402-1", "기기유형": "전열교환기", "실외기": "전열교환기", "전원": "OFF", "운전모드": "전열환기", "현재온도(°C)": "22", "설정온도(°C)": "22", "풍량": "약", "잠금": "", "상태": "🟢 정상"},
+        ])
+        def _fake_read(title: str, cols=None) -> pd.DataFrame:
+            if title == sheets_service.SHEET_HVAC_SNAPSHOT:
+                return rows
+            return pd.DataFrame(columns=cols or [])
+
+        with (
+            patch.object(sheets_service, "read_ws_df", side_effect=_fake_read),
+            patch.object(sheets_service, "get_daily_classroom_schedule", return_value={"classes": [], "today_date": "2027-01-01"}),
+        ):
+            snap = sheets_service.get_hvac_mobile_snapshot(force_refresh=True)
+        by_id = {u["id"]: u for u in snap["units"]}
+        self.assertEqual(by_id["67F-27"]["group"], "601호")
+        self.assertEqual(by_id["67F-29"]["group"], "602호")
+        self.assertEqual(by_id["67F-31"]["group"], "603호")
+        self.assertEqual(by_id["67F-47"]["group"], "7층 복사실")
+        self.assertEqual(by_id["67F-49"]["group"], "7층 교무팀")
+        self.assertEqual(by_id["34F-12.00.01"]["group"], "3-1관")
+        self.assertEqual(by_id["34F-13.00.04"]["group"], "4층 402호")
+        # 복사실(705)은 강의실 공실 OFF 대상에서 제외
+        self.assertNotIn("67F-47", snap.get("idle_on_unit_ids", []))
+
+        root = Path(__file__).resolve().parents[1]
+        idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+        for sym in ("btnHvacSelectMode", "hvacMultiBar", "hvacBatchModal", "btnHvacBatchApply"):
+            self.assertIn(sym, idx_html)
+            self.assertIn(sym, app_js)
+        self.assertIn("isHvacClassroomGroup", app_js)
+        self.assertIn("🏫 강의실", app_js)
 
 
 if __name__ == "__main__":

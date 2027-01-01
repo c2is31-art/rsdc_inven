@@ -3980,6 +3980,69 @@ def load_hvac_controller_schedules_mobile() -> List[Dict[str, str]]:
     return out
 
 
+def _refine_hvac_mobile_floor_and_group(
+    uid: str,
+    floor_val: str,
+    group_val: str,
+    unit_name: str,
+    odu_val: str = "",
+) -> Tuple[str, str]:
+    """
+    모바일 퀵체크용 층·그룹명 실시간 보정(관·호실·복사실·교무팀 단위 분리):
+    - 3·4층 전열교환기 -> `3-1관`..`3-5관`, `4-1관`..`4-5관`, `4층 402호`, `4층 로비·사무실`
+    - 6층 강의실 -> `601호`, `602호`, `603호`
+    - 7층 강의실/사무실/705 -> `701호`..`704호`, `7층 복사실`, `7층 교무팀`
+    """
+    fl = str(floor_val or "기타").strip() or "기타"
+    grp = str(group_val or "기타").strip() or "기타"
+    nm = str(unit_name or "").strip()
+    u_id = str(uid or "").strip()
+    oa = re.sub(r"\D+", "", str(odu_val or ""))
+
+    if "별관" in fl or u_id.startswith("ANNEX-"):
+        return fl, grp
+
+    # 3·4층 전열교환기(및 구 스냅샷 보정)
+    if u_id.startswith(("34F-12.", "34F-13.", "34F-14.")) or grp in ("3층 전열교환기", "4층 바자관 전열교환기", "4층 강의실·사무실 전열교환기"):
+        m_v3 = re.search(r"3-(\d)관", nm)
+        if m_v3:
+            return "3층", f"3-{m_v3.group(1)}관"
+        m_v4r = re.search(r"(?<!\d)(40[1-9])(?!\d)", nm)
+        if m_v4r:
+            return "4층", f"4층 {m_v4r.group(1)}호"
+        m_v4g = re.search(r"4-(\d)관", nm)
+        if m_v4g:
+            return "4층", f"4-{m_v4g.group(1)}관"
+        if "사무" in nm or "교무" in nm or "담임" in nm:
+            return "4층", "4층 로비·사무실"
+
+    if fl in ("5~7층 기타", "기타") and u_id.startswith("67F-"):
+        if oa in ("1", "2"):
+            fl = "5층"
+        elif oa in ("3", "4"):
+            fl = "6층"
+        elif oa in ("5", "6", "7") or "복사실" in nm or "교무팀" in nm or re.search(r"(?<!\d)70[1-5](?!\d)", nm):
+            fl = "7층"
+
+    if fl == "7층" or ("7층" in grp and "화장실" not in nm):
+        if "복사실" in nm or re.search(r"(?<!\d)705(?!\d)", nm):
+            return "7층", "7층 복사실"
+        if not any(x in nm for x in ("강사교무실", "조교연구실", "담임", "사업부", "복도", "화장실")):
+            if "교무팀" in nm or "7층 사무실" in nm or "7층 교무실" in nm or nm in ("사무실", "교무실", "7층교무실"):
+                return "7층", "7층 교무팀"
+        if not any(x in nm for x in ("복도", "교무", "사무", "화장실", "바자관", "복사실")):
+            m_r7 = re.search(r"(?<!\d)(70[1-4])(?!\d)", nm)
+            if m_r7:
+                return "7층", f"{m_r7.group(1)}호"
+
+    if fl == "6층" and not any(x in nm for x in ("복도", "로비", "교무", "사무", "화장실", "바자관", "부스")):
+        m_r6 = re.search(r"(?<!\d)(60[1-3])(?!\d)", nm)
+        if m_r6 and (grp in ("6층 강의실", "미지정 구역") or re.match(r"^(?:6층)?60[1-3]", nm)):
+            return "6층", f"{m_r6.group(1)}호"
+
+    return fl, grp
+
+
 def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
     """`에어컨_상태스냅샷` 시트(또는 로컬 캐시)와 최근 `에어컨_원격명령큐`를 빠르게 읽어 반환합니다."""
     now_mono = time.monotonic()
@@ -4014,14 +4077,22 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             m_err = re.search(r"오류\(([^)]+)\)", st_txt) if not is_offline else None
             err_code = m_err.group(1).strip() if m_err else ("오류" if (not is_offline and "오류" in st_txt) else "")
             u_type = str(r.get("기기유형") or "실내기")
+            odu_norm = re.sub(r"^VENT\b", "전열교환기", str(r.get("실외기") or "-").strip() or "-", flags=re.IGNORECASE)
+            fl_norm, grp_norm = _refine_hvac_mobile_floor_and_group(
+                uid,
+                str(r.get("층") or "기타"),
+                str(r.get("그룹명") or "기타"),
+                uname,
+                odu_norm,
+            )
             u_item = {
                 "id": uid,
                 "controller": str(r.get("컨트롤러") or ""),
-                "floor": str(r.get("층") or "기타"),
-                "group": str(r.get("그룹명") or "기타"),
-                "name": str(r.get("기기명") or uid),
+                "floor": fl_norm,
+                "group": grp_norm,
+                "name": uname,
                 "unit_type": u_type,
-                "odu": re.sub(r"^VENT\b", "전열교환기", str(r.get("실외기") or "-").strip() or "-", flags=re.IGNORECASE),
+                "odu": odu_norm,
                 "power": str(r.get("전원") or "OFF"),
                 "mode": str(r.get("운전모드") or "-"),
                 "room_temp": rt,
@@ -4050,14 +4121,22 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             m_err = re.search(r"오류\(([^)]+)\)", st_txt) if not is_offline else None
             err_code = m_err.group(1).strip() if m_err else ("오류" if (not is_offline and "오류" in st_txt) else "")
             u_type = str(u.get("기기유형") or "실내기")
+            odu_norm = re.sub(r"^VENT\b", "전열교환기", str(u.get("실외기") or "-").strip() or "-", flags=re.IGNORECASE)
+            fl_norm, grp_norm = _refine_hvac_mobile_floor_and_group(
+                uid,
+                str(u.get("층") or "기타"),
+                str(u.get("그룹명") or "기타"),
+                uname,
+                odu_norm,
+            )
             u_item = {
                 "id": uid,
                 "controller": str(u.get("컨트롤러") or ""),
-                "floor": str(u.get("층") or "기타"),
-                "group": str(u.get("그룹명") or "기타"),
-                "name": str(u.get("기기명") or uid),
+                "floor": fl_norm,
+                "group": grp_norm,
+                "name": uname,
                 "unit_type": u_type,
-                "odu": re.sub(r"^VENT\b", "전열교환기", str(u.get("실외기") or "-").strip() or "-", flags=re.IGNORECASE),
+                "odu": odu_norm,
                 "power": str(u.get("전원") or "OFF"),
                 "mode": str(u.get("운전모드") or "-"),
                 "room_temp": u.get("현재온도(°C)"),
@@ -4134,8 +4213,18 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         s = str(fl_name or "")
         return (_FLOOR_ORDER.get(s, 99), s)
 
+    def _grp_sort_key(grp_name: str) -> Tuple[int, str]:
+        g_s = str(grp_name or "")
+        if re.search(r"(?:20[1-9]|40[1-9]|60[1-9]|70[1-4])호", g_s) and "교무" not in g_s:
+            return (0, g_s)
+        if re.search(r"\d-\d관", g_s) or "바자관" in g_s or "1관" in g_s or "2관" in g_s or "3관" in g_s or "7관" in g_s:
+            return (1, g_s)
+        if "교무" in g_s or "사무" in g_s or "복사실" in g_s:
+            return (2, g_s)
+        return (3, g_s)
+
     groups: List[Dict[str, Any]] = []
-    for (_, _), g in sorted(grp_map.items(), key=lambda kv: (_fl_sort_key(kv[0][0]), kv[0][1])):
+    for (_, _), g in sorted(grp_map.items(), key=lambda kv: (_fl_sort_key(kv[0][0]), _grp_sort_key(kv[0][1]))):
         rts = g.pop("r_temps")
         sts = g.pop("s_temps")
         mds = g.pop("modes")
@@ -4179,7 +4268,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         if "별관" in str(u.get("floor") or "") or "별관" in str(u.get("group") or "") or str(u.get("id") or "").startswith("ANNEX-"):
             continue
         nm = str(u.get("name") or "")
-        if any(ex in nm for ex in ("복도", "교무", "사무", "화장실")):
+        if any(ex in nm for ex in ("복도", "교무", "사무", "화장실", "복사실")):
             continue
         m_rm = re.search(r"(?<!\d)(20[1-4]|40[1-2]|60[1-3]|70[1-4])(?!\d)", nm)
         if m_rm:

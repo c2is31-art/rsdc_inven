@@ -1581,3 +1581,39 @@ textarea {
   font-weight: 700;
   cursor: pointer;
 }
+#btnHvacSelectMode.active {
+  background: #0f172a;
+  color: #fff;
+  border-color: #0f172a;
+}
+.hvac-unit-pill.is-selected {
+  background: #eff6ff;
+  border-left: 3px solid #2563eb;
+  padding-left: 6px;
+}
+.hvac-unit-chk {
+  width: 18px;
+  height: 18px;
+  margin-right: 7px;
+  accent-color: #2563eb;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.hvac-grp-sel-btn.is-all {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.hvac-multi-bar {
+  background: rgba(248, 250, 252, 0.98);
+  border-top: 2px solid #0f172a;
+  box-shadow: 0 -2px 8px rgba(15, 23, 42, 0.08);
+}
+.hvac-multi-inner {
+  width: 100%;
+  max-width: 540px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}

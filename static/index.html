@@ -6,20 +6,20 @@
   <meta name="theme-color" content="#0F172A" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="rsdc-client-build" content="v5.0.27" />
+  <meta name="rsdc-client-build" content="v5.0.28" />
   <title>러셀대치 퀵체크</title>
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/png" href="/static/icons/icon-192.png?v=5.0.27" />
-  <link rel="apple-touch-icon" href="/static/icons/icon-192.png?v=5.0.27" />
-  <link rel="stylesheet" href="/static/styles.css?v=5.0.27" />
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png?v=5.0.28" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png?v=5.0.28" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.0.28" />
 </head>
 <body>
   <header class="app-header">
     <div class="brand-wrap">
-      <img src="/static/icons/quickcheck-logo.png?v=5.0.27" alt="러셀대치 퀵체크 로고" class="brand-logo" />
+      <img src="/static/icons/quickcheck-logo.png?v=5.0.28" alt="러셀대치 퀵체크 로고" class="brand-logo" />
       <div class="brand-text-col">
         <span class="brand-title">러셀대치 퀵체크</span>
-        <span id="appVersionBadge" class="brand-version">v5.0.27 · 2026-12-31 22:45 KST</span>
+        <span id="appVersionBadge" class="brand-version">v5.0.28 · 2027-01-01 17:45 KST</span>
       </div>
     </div>
     <div class="header-right">
@@ -267,6 +267,7 @@
         <div id="hvacSyncWarnBanner" class="hidden" style="margin-top:8px;padding:7px 9px;border-radius:2px;font-size:11.5px;font-weight:800;background:#FEF3C7;border:1px solid #FCD34D;color:#92400E;"></div>
         <div style="display:flex;gap:6px;margin-top:8px;">
           <input id="hvacSearchInput" type="search" class="text-input" placeholder="🔍 호실(601) · 구역(1관) · 기기명 검색" />
+          <button type="button" id="btnHvacSelectMode" class="btn-secondary" style="flex-shrink:0;font-size:11.5px;padding:0 9px;" title="원하는 기기들을 개별 선택한 뒤 한 번에 제어합니다">☑️ 선택</button>
           <button type="button" id="btnHvacIdleOff" class="btn-secondary hidden" style="flex-shrink:0;border-color:#FCD34D;color:#92400E;background:#FFFBEB;font-size:11.5px;padding:0 9px;">🪑 공실 OFF</button>
           <button type="button" id="btnHvacAllOff" class="btn-secondary" style="flex-shrink:0;border-color:#FCA5A5;color:#B91C1C;background:#FEF2F2;font-size:11.5px;padding:0 9px;">🌙 전층 OFF</button>
         </div>
@@ -294,6 +295,21 @@
       </details>
     </section>
   </main>
+
+  <!-- 냉난방 다중 선택 하단 일괄 제어 바 -->
+  <div id="hvacMultiBar" class="sticky-submit-bar hvac-multi-bar hidden">
+    <div class="hvac-multi-inner">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+        <span id="hvacMultiCount" style="font-size:12px;font-weight:800;color:#0F172A;white-space:nowrap;">0대 선택됨</span>
+        <button type="button" id="btnHvacMultiClear" class="hvac-mini-btn" style="min-height:30px;padding:0 8px;font-size:11px;">해제</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+        <button type="button" id="btnHvacMultiOn" class="hvac-mini-btn on" style="min-height:34px;padding:0 10px;font-size:12px;">▶️ 일괄 ON</button>
+        <button type="button" id="btnHvacMultiOff" class="hvac-mini-btn off" style="min-height:34px;padding:0 10px;font-size:12px;">⏹️ 일괄 OFF</button>
+        <button type="button" id="btnHvacMultiConfig" class="hvac-mini-btn" style="min-height:34px;padding:0 10px;font-size:12px;background:#0F172A;color:#fff;border-color:#0F172A;">⚙️ 상세적용</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 마감실사 하단 고정 제출 바 -->
   <div id="stickyAuditSubmitBar" class="sticky-submit-bar">
@@ -601,6 +617,49 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5.0.27"></script>
+  <!-- 선택 기기 일괄 상세 제어 모달 -->
+  <div id="hvacBatchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hvacBatchModalTitle">
+    <div class="modal-card" style="max-width:420px;">
+      <div class="modal-head">
+        <div>
+          <h3 id="hvacBatchModalTitle" style="margin:0;font-size:15px;">⚙️ 선택 기기 일괄 상세 제어</h3>
+          <div id="hvacBatchModalMeta" class="muted" style="font-size:11.5px;margin-top:2px;"></div>
+        </div>
+        <button type="button" id="btnHvacBatchCancel" class="hvac-mini-btn" style="min-height:28px;padding:0 10px;">닫기</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+        <label style="font-size:11.5px;font-weight:700;color:#334155;">
+          전원
+          <select id="hvacBatchPowerSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:38px;">
+            <option value="">변경 안함</option>
+            <option value="ON">ON (켜기)</option>
+            <option value="OFF">OFF (끄기)</option>
+          </select>
+        </label>
+        <label id="hvacBatchFanWrap" style="font-size:11.5px;font-weight:700;color:#334155;">
+          풍량
+          <select id="hvacBatchFanSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:38px;"></select>
+        </label>
+      </div>
+      <div id="hvacBatchIndoorRow" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+        <label style="font-size:11.5px;font-weight:700;color:#334155;">
+          운전모드
+          <select id="hvacBatchModeSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:38px;"></select>
+        </label>
+        <label id="hvacBatchTempWrap" style="font-size:11.5px;font-weight:700;color:#334155;">
+          희망온도
+          <select id="hvacBatchTempSel" class="hvac-temp-sel" style="width:100%;margin-top:4px;min-height:38px;"></select>
+        </label>
+      </div>
+      <div id="hvacBatchMixedHint" class="hidden" style="margin-top:8px;padding:7px 9px;border-radius:2px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:11px;color:#1E3A8A;line-height:1.4;">
+        ℹ️ 냉난방기와 전열교환기가 함께 선택되었습니다. 전원(ON/OFF) 및 풍량(약·중·강) 위주로 일괄 적용하는 것을 권장합니다.
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button type="button" id="btnHvacBatchApply" class="btn-primary" style="flex:1;">✅ 선택 기기 일괄 적용</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=5.0.28"></script>
 </body>
 </html>
