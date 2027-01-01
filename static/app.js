@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.28";
+  const CLIENT_APP_VERSION = "v5.0.29";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -2218,11 +2218,12 @@
     const f = String(fl || "").trim();
     const g = String(grp || "").trim();
     if (!g) return false;
+    if (f === "4층") return false;
     if (g.includes("교무") || g.includes("사무") || g.includes("복사실") || g.includes("복도") || g.includes("로비") || g.includes("화장실")) {
       return false;
     }
     if (f === "별관") return /^별관\s*60[12]호$/.test(g);
-    return /(?:^|\s)(?:20[1-4]|40[1-2]|60[1-3]|70[1-4])호$/.test(g);
+    return /(?:^|\s)(?:20[1-4]|60[1-3]|70[1-4])호$/.test(g);
   }
 
   function syncHvacMultiBar() {
@@ -2664,7 +2665,9 @@
         const uRaw = unitsByKey[`${g.floor}||${g.group}`] || [];
         const uFiltered = state.hvacOduFilter !== "전체" ? uRaw.filter((u) => u.odu === state.hvacOduFilter) : uRaw;
         let indoorSlice = state.hvacDeviceFilter === "전열교환기" ? [] : uFiltered.filter((u) => !isVentUnit(u));
-        let ventSlice = state.hvacDeviceFilter === "실내기" ? [] : uFiltered.filter((u) => isVentUnit(u));
+        let ventSlice = (state.hvacDeviceFilter === "실내기" || (state.hvacFloorFilter === "강의실" && g.floor === "4층"))
+          ? []
+          : uFiltered.filter((u) => isVentUnit(u));
 
         if (state.hvacFloorFilter === "오류") {
           if (!indoorSlice.some((u) => Boolean(extractUnitErrCode(u)))) indoorSlice = [];
