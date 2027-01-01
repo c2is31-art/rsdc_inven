@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.29";
+  const CLIENT_APP_VERSION = "v5.0.30";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -1518,6 +1518,9 @@
     if (txt.includes("설명회")) out.push(['sched-tag-violet', '설명회']);
     if (txt.includes("특강")) out.push(['sched-tag-blue', '특강']);
     if (txt.includes("라이브")) out.push(['sched-tag-teal', '라이브']);
+    if (c.material_info && c.material_info.material_type) {
+      out.push(['sched-tag-material', `📚 자료 ${c.material_info.material_type}`]);
+    }
     return out
       .map(([cls, lbl]) => `<span class="sched-tag ${cls}">${esc(lbl)}</span>`)
       .join("");
@@ -1596,7 +1599,8 @@
         const attEmailTxt = c.attendance_email_info
           ? `${c.attendance_email_info.display_emails || ""} ${(c.attendance_email_info.emails || []).join(" ")} ${c.attendance_email_info.note || ""}`
           : "";
-        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""} ${setupNote} ${attEmailTxt}`.toLowerCase();
+        const matTxt = c.material_info ? `${c.material_info.material_type || ""} ${c.material_info.to_assistant || ""} 자료` : "";
+        const hay = `${c.선생님 || ""} ${c.강의실_표준 || ""} ${c.강의실 || ""} ${c.과목 || ""} ${c.비고 || ""} ${c.층 || ""} ${setupNote} ${attEmailTxt} ${matTxt}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
@@ -1605,7 +1609,9 @@
     if (summaryEl) {
       const aeSum = data.attendance_email_summary || {};
       const aeTag = Number(aeSum.linked || 0) > 0 ? ` · 📧 출석부메일 ${aeSum.linked}건` : "";
-      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건${aeTag})`;
+      const matSum = data.material_summary || {};
+      const matTag = Number(matSum.matched_count || 0) > 0 ? ` · 📚 자료 ${matSum.matched_count}건` : "";
+      summaryEl.textContent = `${data.target_date_label || data.target_date} 수업 ${list.length}건 (전체 ${data.today_count || 0}건 · 진행중 ${data.live_count || 0}건${aeTag}${matTag})`;
     }
     const parkBanner = $("scheduleParkingBanner");
     if (parkBanner) {
@@ -1874,6 +1880,19 @@
     ];
     if ($("setupBaseRuleBox")) {
       $("setupBaseRuleBox").innerHTML = baseRules.map((ln) => esc(ln)).join("<br/>");
+    }
+    const matBox = $("setupMaterialBox");
+    if (matBox) {
+      const mi = clsObj.material_info;
+      if (mi && mi.material_type) {
+        const taPart = mi.to_assistant ? ` · 담당조교 ${esc(mi.to_assistant)}` : "";
+        const tabPart = mi.tab_name ? ` <span style="font-size:10.5px;color:#475569;font-weight:600;">(TO ${esc(mi.tab_name)})</span>` : "";
+        matBox.innerHTML = `📚 <b>수업 자료종류:</b> ${esc(mi.material_type)}${taPart}${tabPart}`;
+        matBox.classList.remove("hidden");
+      } else {
+        matBox.classList.add("hidden");
+        matBox.innerHTML = "";
+      }
     }
     const emailBox = $("setupAttendanceEmailBox");
     if (emailBox) {

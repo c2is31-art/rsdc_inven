@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.29", idx_html)
+        self.assertIn("/static/app.js?v=5.0.30", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.29", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.30", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1264,6 +1264,53 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertIn("isHvacClassroomGroup", app_js)
         self.assertIn('if (f === "4층") return false;', app_js)
         self.assertIn("🏫 강의실", app_js)
+
+    def test_schedule_today_attaches_to_material_types_and_ui(self) -> None:
+        from pathlib import Path
+        from app import sheets_service
+
+        sample_to_matrix = [
+            ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+            ["", "1/2(토)", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+            ["", "", "구분", "", "", "6층", "", "", "7층", "", "", "", "2층", "", "", "", "별관", ""],
+            ["", "", "", "", "", "601", "602", "603", "701", "702", "703", "704", "201", "202", "203", "204", "601", "602"],
+            ["", "", "오전\n09:00\n12:30", "강사", "", "박석준", "최적", "", "", "", "", "", "조정식", "", "", "", "조정식", ""],
+            ["", "", "", "조교", "", "김조교", "", "", "", "", "", "", "이조교", "", "", "", "", ""],
+            ["", "", "", "자료", "", "5종", "", "", "", "", "", "", "2종", "", "", "", "4종", ""],
+        ]
+        parsed = sheets_service._parse_to_material_matrix(sample_to_matrix, "2027-01-02", "0102")
+        by_key = {(r["시간대"], r["강의실_표준"]): r for r in parsed}
+        self.assertEqual(by_key[("오전", "601호")]["자료종류"], "5종")
+        self.assertEqual(by_key[("오전", "601호")]["조교"], "김조교")
+        self.assertEqual(by_key[("오전", "201호")]["자료종류"], "2종")
+        self.assertEqual(by_key[("오전", "별관 601호")]["자료종류"], "4종")
+
+        fake_rows = [
+            {"날짜": "1/2(토)", "시간대구분": "오전", "층": "6층", "강의실": "601", "강의실_표준": "601호", "과목": "국어", "선생님": "박석준", "수업시간": "09:00-12:30", "비고": ""},
+            {"날짜": "1/2(토)", "시간대구분": "오전", "층": "별관", "강의실": "601호", "강의실_표준": "별관 601호", "과목": "영어", "선생님": "조정식", "수업시간": "09:00-12:30", "비고": "라이브"},
+        ]
+        fake_mat_bundle = {"source": "source_gsheet_live", "tab_name": "0102", "synced_at": "2027-01-01 20:20:00", "records": parsed}
+        with (
+            patch.object(sheets_service, "load_signage_schedule_rows", return_value=(fake_rows, "signage_gas_live", "2027-01-01 20:20:00")),
+            patch.object(sheets_service, "load_to_class_materials", return_value=fake_mat_bundle),
+            patch.object(sheets_service, "_build_regular_parking_owner_map", return_value=({}, set())),
+            patch.object(sheets_service, "load_teacher_setup_notes", return_value={"source": "bundled_json", "base_rule_lines": [], "records": []}),
+            patch.object(sheets_service, "load_teacher_attendance_emails", return_value={"source": "bundled_json", "global_notice": "", "records": []}),
+            patch.object(sheets_service, "load_class_setup_status_map", return_value={}),
+            patch.object(sheets_service, "read_ws_df", return_value=pd.DataFrame()),
+        ):
+            sched = sheets_service.get_daily_classroom_schedule("2027-01-02", force_refresh=True)
+
+        self.assertEqual(sched["material_summary"]["matched_count"], 2)
+        self.assertEqual(sched["classes"][0]["material_info"]["material_type"], "5종")
+        self.assertEqual(sched["classes"][1]["material_info"]["material_type"], "4종")
+
+        root = Path(__file__).resolve().parents[1]
+        idx_html = (root / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("setupMaterialBox", idx_html)
+        self.assertIn("setupMaterialBox", app_js)
+        self.assertIn("sched-tag-material", app_js)
 
 
 if __name__ == "__main__":

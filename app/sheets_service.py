@@ -78,12 +78,18 @@ SHEET_HVAC_CONTROLLER_SCHEDULES = "에어컨_중앙제어예약"
 SHEET_TEACHER_SETUP_NOTES = "강사_수업세팅특이사항"
 SHEET_CLASS_SETUP_LOGS = "수업세팅_완료이력"
 SHEET_TEACHER_ATTENDANCE_EMAILS = "강사_출석부메일DB"
+SHEET_TO_MATERIALS = "조교TO_자료종류"
 TEACHER_SETUP_SOURCE_SHEET_ID = "1demjrwtCHpj29ByFeDcmrqY15UPtPKPh1P_wNrxjCAY"
 TEACHER_ATTENDANCE_EMAIL_SHEET_ID = "1whLSorJuZFuk4OC7fdF_ESZxWGHqtP8JIfiLf6anALI"
+TEACHER_TO_STATUS_SHEET_ID = "1oVgYTYq7nm1u2BZ8q_mp8GZYzr8PWbnD2d-lAav5P68"
 TEACHER_SETUP_FALLBACK_FILE = BASE_DIR / "app" / "data" / "teacher_setup_notes.json"
 TEACHER_ATTENDANCE_EMAIL_FALLBACK_FILE = BASE_DIR / "app" / "data" / "teacher_attendance_emails.json"
+TO_MATERIALS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "to_materials_snapshot.json"
 TEACHER_ATTENDANCE_EMAIL_COLUMNS: List[str] = [
     "과목", "강사명", "이메일목록", "특이사항", "버전구분", "갱신일시",
+]
+TO_MATERIALS_COLUMNS: List[str] = [
+    "대상일자", "탭명", "시간대", "층", "강의실_표준", "강사명", "자료종류", "조교", "갱신일시",
 ]
 SIGNAGE_INSTRUCTORS_FALLBACK_FILE = BASE_DIR / "app" / "data" / "signage_instructors.json"
 _SIGNAGE_TEACHER_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
@@ -91,6 +97,8 @@ _SETUP_NOTES_LOCK = threading.Lock()
 _SETUP_NOTES_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _ATTENDANCE_EMAIL_LOCK = threading.Lock()
 _ATTENDANCE_EMAIL_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+_TO_MATERIALS_LOCK = threading.Lock()
+_TO_MATERIALS_CACHE: Dict[str, Dict[str, Any]] = {}
 _EMAIL_EXTRACT_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 SIGNAGE_GAS_EXEC_URL: str = (
@@ -3354,6 +3362,236 @@ def load_teacher_attendance_emails(force_refresh: bool = False) -> Dict[str, Any
     return dict(payload)
 
 
+def _parse_to_material_matrix(
+    values: List[List[Any]],
+    target_date_iso: str,
+    tab_name: str = "",
+) -> List[Dict[str, str]]:
+    """
+    `2026 교무 조교 TO현황` 일자별 탭(예: `0102`, `0101`, `1227`)에서
+    시간대(오전/오후/저녁) × 강의실별 강사명 · 자료종류(`5종`, `4종` 등) · 담당조교를 추출합니다.
+    """
+    if not values:
+        return []
+
+    floor_row_idx = -1
+    room_row_idx = -1
+    for r_idx, row in enumerate(values[:10]):
+        cells = [str(x or "").strip() for x in row]
+        if floor_row_idx == -1 and (
+            "구분" in cells[:6] or any(re.match(r"^(?:\d층|별관|신관)$", c) for c in cells)
+        ):
+            floor_row_idx = r_idx
+        if room_row_idx == -1 and sum(1 for c in cells[4:] if re.match(r"^\d{3}(?:호)?$", c)) >= 3:
+            room_row_idx = r_idx
+
+    if room_row_idx == -1:
+        return []
+
+    col_floor_map: Dict[int, str] = {}
+    if floor_row_idx != -1:
+        cur_fl = ""
+        f_row = values[floor_row_idx]
+        for c_idx in range(len(f_row)):
+            cell_f = str(f_row[c_idx] or "").strip()
+            if "출석부" in cell_f:
+                break
+            if cell_f in ("구분", ""):
+                pass
+            elif re.match(r"^(?:(?:본관|별관|신관)\s*)?\d+층$|^별관$|^신관$", cell_f):
+                cur_fl = cell_f
+            if cur_fl:
+                col_floor_map[c_idx] = cur_fl
+
+    col_room_map: Dict[int, str] = {}
+    r_row = values[room_row_idx]
+    for c_idx in range(len(r_row)):
+        rm_raw = str(r_row[c_idx] or "").strip()
+        m_rm = re.match(r"^(\d{3})(?:호)?$", rm_raw)
+        if not m_rm:
+            continue
+        digits = m_rm.group(1)
+        fl = col_floor_map.get(c_idx) or f"{digits[0]}층"
+        rm_std = f"별관 {digits}호" if "별관" in fl else f"{digits}호"
+        col_room_map[c_idx] = rm_std
+        col_floor_map[c_idx] = fl
+
+    if not col_room_map:
+        return []
+
+    now_s = get_kst_now()
+    records: List[Dict[str, str]] = []
+    cur_slot = ""
+    cur_teachers: Dict[int, str] = {}
+    cur_assistants: Dict[int, str] = {}
+
+    for r_idx in range(room_row_idx + 1, len(values)):
+        row = values[r_idx]
+        first_blob = " ".join(str(row[i] or "").strip() for i in range(min(5, len(row))))
+        if "**교재관련**" in first_blob:
+            break
+
+        for c_idx in range(min(5, len(row))):
+            txt = str(row[c_idx] or "").strip()
+            if "오전" in txt:
+                cur_slot = "오전"
+                break
+            if "오후" in txt:
+                cur_slot = "오후"
+                break
+            if "저녁" in txt:
+                cur_slot = "저녁"
+                break
+
+        lbl = str(row[3] if len(row) > 3 else "").strip()
+        if not lbl:
+            lbl = next((str(row[i] or "").strip() for i in (1, 2, 4) if i < len(row) and str(row[i] or "").strip()), "")
+
+        if lbl == "강사":
+            cur_teachers = {}
+            cur_assistants = {}
+            for c_idx in col_room_map:
+                if c_idx < len(row):
+                    t_raw = str(row[c_idx] or "").strip()
+                    t_line = t_raw.splitlines()[0].strip() if t_raw else ""
+                    cur_teachers[c_idx] = re.sub(r"\[[Nn]\]", "", t_line).strip()
+        elif lbl == "조교":
+            for c_idx in col_room_map:
+                if c_idx < len(row):
+                    cur_assistants[c_idx] = str(row[c_idx] or "").strip()
+        elif lbl in ("자료", "자료종류") or (lbl.startswith("자료") and len(lbl) <= 6):
+            slot_val = cur_slot or "기타"
+            for c_idx, rm_std in col_room_map.items():
+                mat_val = str(row[c_idx] or "").strip() if c_idx < len(row) else ""
+                if not mat_val:
+                    continue
+                records.append({
+                    "대상일자": target_date_iso,
+                    "탭명": tab_name,
+                    "시간대": slot_val,
+                    "층": col_floor_map.get(c_idx, ""),
+                    "강의실_표준": rm_std,
+                    "강사명": cur_teachers.get(c_idx, ""),
+                    "자료종류": mat_val,
+                    "조교": cur_assistants.get(c_idx, ""),
+                    "갱신일시": now_s,
+                })
+
+    return records
+
+
+def _load_bundled_to_materials() -> Dict[str, Any]:
+    if TO_MATERIALS_FALLBACK_FILE.is_file():
+        try:
+            raw = json.loads(TO_MATERIALS_FALLBACK_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except Exception:
+            pass
+    return {"source_sheet_id": TEACHER_TO_STATUS_SHEET_ID, "by_date": {}}
+
+
+def _find_to_worksheet_for_date(sh: Any, target_dt: datetime) -> Tuple[Optional[Any], str]:
+    mmdd = f"{target_dt.month:02d}{target_dt.day:02d}"
+    md_slash = f"{target_dt.month}/{target_dt.day}"
+    worksheets = list(sh.worksheets())
+    for w in worksheets:
+        wt = str(getattr(w, "title", "") or "").strip()
+        if wt == mmdd:
+            return w, wt
+    for w in worksheets:
+        wt = str(getattr(w, "title", "") or "").strip()
+        if wt.replace("-", "").replace("/", "") == mmdd or md_slash in wt:
+            return w, wt
+    return None, mmdd
+
+
+def load_to_class_materials(target_dt: datetime, force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    `2026 교무 조교 TO현황` 시트에서 지정 날짜 탭(MMDD)의 수업별 `자료종류`를 로드합니다.
+    1) 원본 구글 시트(1oVgYTYq7nm1u2BZ8q_mp8GZYzr8PWbnD2d-lAav5P68) 실시간 조회
+    2) 러셀대치_통합DB › 조교TO_자료종류 시트/로컬 캐시
+    3) 번들 JSON 스냅샷(app/data/to_materials_snapshot.json)
+    """
+    t_date_iso = target_dt.strftime("%Y-%m-%d")
+    mmdd_default = f"{target_dt.month:02d}{target_dt.day:02d}"
+    now_ts = time.time()
+    with _TO_MATERIALS_LOCK:
+        cached = _TO_MATERIALS_CACHE.get(t_date_iso)
+        if not force_refresh and cached and (now_ts - float(cached.get("ts") or 0.0) < 180.0):
+            return dict(cached["payload"])
+
+    records: List[Dict[str, str]] = []
+    tab_name = mmdd_default
+    source = "unavailable"
+    synced_at = ""
+
+    # 1) 원본 시트 실시간 조회
+    bundle = get_google_bundle()
+    if bundle and bundle.get("gc") is not None and TEACHER_TO_STATUS_SHEET_ID:
+        try:
+            sh = bundle["gc"].open_by_key(TEACHER_TO_STATUS_SHEET_ID)
+            ws, found_tab = _find_to_worksheet_for_date(sh, target_dt)
+            if ws is not None:
+                tab_name = found_tab
+                vals = ws.get_all_values()
+                records = _parse_to_material_matrix(vals, t_date_iso, tab_name)
+                source = "source_gsheet_live"
+                synced_at = get_kst_now()
+                try:
+                    existing = read_ws_df(SHEET_TO_MATERIALS, TO_MATERIALS_COLUMNS)
+                    keep_rows: List[Dict[str, str]] = []
+                    if existing is not None and not existing.empty:
+                        cutoff_iso = (target_dt - timedelta(days=21)).strftime("%Y-%m-%d")
+                        for _, er in existing.iterrows():
+                            d_val = str(er.get("대상일자") or "").strip()
+                            if d_val and d_val != t_date_iso and d_val >= cutoff_iso:
+                                keep_rows.append({c: str(er.get(c) or "") for c in TO_MATERIALS_COLUMNS})
+                    all_rows = keep_rows + [{c: str(r.get(c) or "") for c in TO_MATERIALS_COLUMNS} for r in records]
+                    if all_rows:
+                        overwrite_ws_df(SHEET_TO_MATERIALS, pd.DataFrame(all_rows), TO_MATERIALS_COLUMNS)
+                except Exception:
+                    pass
+        except Exception:
+            records = []
+
+    # 2) 러셀대치_통합DB › 조교TO_자료종류 폴백
+    if source == "unavailable":
+        try:
+            df_m = read_ws_df(SHEET_TO_MATERIALS, TO_MATERIALS_COLUMNS)
+            if df_m is not None and not df_m.empty:
+                sub = df_m[df_m["대상일자"].astype(str).str.strip() == t_date_iso]
+                if not sub.empty:
+                    records = [{c: str(r.get(c) or "").strip() for c in TO_MATERIALS_COLUMNS} for _, r in sub.iterrows()]
+                    tab_name = str(records[0].get("탭명") or mmdd_default)
+                    synced_at = str(records[0].get("갱신일시") or "")
+                    source = "ops_db_sheet"
+        except Exception:
+            pass
+
+    # 3) 번들 JSON 폴백
+    if source == "unavailable":
+        bundled = _load_bundled_to_materials()
+        by_date = bundled.get("by_date") or {}
+        if isinstance(by_date.get(t_date_iso), list):
+            records = [dict(r) for r in by_date[t_date_iso] if isinstance(r, dict)]
+            tab_name = str((records[0].get("탭명") if records else mmdd_default) or mmdd_default)
+            synced_at = str(bundled.get("synced_at") or "")
+            source = "bundled_json"
+
+    payload = {
+        "source": source,
+        "source_sheet_id": TEACHER_TO_STATUS_SHEET_ID,
+        "target_date": t_date_iso,
+        "tab_name": tab_name,
+        "synced_at": synced_at,
+        "records": records,
+    }
+    with _TO_MATERIALS_LOCK:
+        _TO_MATERIALS_CACHE[t_date_iso] = {"ts": now_ts, "payload": payload}
+    return dict(payload)
+
+
 def build_teacher_attendance_email_info(
     teacher_name: str,
     subject: str,
@@ -3703,18 +3941,50 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
     except Exception:
         att_email_bundle = {"source": "unavailable", "global_notice": "", "records": []}
 
+    try:
+        to_mat_bundle = load_to_class_materials(target_dt, force_refresh=force_refresh)
+    except Exception:
+        to_mat_bundle = {"source": "unavailable", "tab_name": "", "records": []}
+
+    mat_by_slot_room: Dict[Tuple[str, str], Dict[str, str]] = {}
+    mat_by_slot_teacher: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for mr in to_mat_bundle.get("records") or []:
+        mslot = str(mr.get("시간대") or "").strip()
+        mroom = str(mr.get("강의실_표준") or "").strip()
+        mtchr = _norm_teacher_key_parking(mr.get("강사명"))
+        if mslot and mroom and (mslot, mroom) not in mat_by_slot_room:
+            mat_by_slot_room[(mslot, mroom)] = mr
+        if mslot and mtchr and (mslot, mtchr) not in mat_by_slot_teacher:
+            mat_by_slot_teacher[(mslot, mtchr)] = mr
+
     setup_target_cnt = 0
     setup_done_cnt = 0
     setup_special_cnt = 0
     email_linked_cnt = 0
     email_missing_cnt = 0
+    mat_matched_cnt = 0
     for it in matched:
         t_name = str(it.get("선생님") or "").strip()
         subj = str(it.get("과목") or "").strip()
         room_lbl = str(it.get("강의실_표준") or it.get("강의실") or "").strip()
+        slot_lbl = str(it.get("시간대구분") or "").strip()
         cls_tm = str(it.get("수업시간") or "").strip()
         is_valid_cls = _is_valid_instructor_schedule_row(it)
         is_canceled = "휴강" in str(it.get("비고") or "")
+
+        mat_hit = mat_by_slot_room.get((slot_lbl, room_lbl))
+        if mat_hit is None and t_name:
+            mat_hit = mat_by_slot_teacher.get((slot_lbl, _norm_teacher_key_parking(t_name)))
+        if mat_hit and str(mat_hit.get("자료종류") or "").strip():
+            it["material_info"] = {
+                "material_type": str(mat_hit.get("자료종류") or "").strip(),
+                "to_assistant": str(mat_hit.get("조교") or "").strip(),
+                "tab_name": str(mat_hit.get("탭명") or to_mat_bundle.get("tab_name") or "").strip(),
+                "matched": True,
+            }
+            if not is_canceled:
+                mat_matched_cnt += 1
+
         if is_valid_cls and t_name:
             guide = build_teacher_setup_guide(t_name, subj, setup_bundle)
             sid = _make_class_setup_id(t_date_iso, room_lbl, cls_tm, t_name)
@@ -3760,6 +4030,13 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "global_notice": att_email_bundle.get("global_notice", ""),
         "source_sheet_id": TEACHER_ATTENDANCE_EMAIL_SHEET_ID,
     }
+    material_summary = {
+        "matched_count": mat_matched_cnt,
+        "tab_name": to_mat_bundle.get("tab_name", ""),
+        "source": to_mat_bundle.get("source", "unavailable"),
+        "synced_at": to_mat_bundle.get("synced_at", ""),
+        "source_sheet_id": TEACHER_TO_STATUS_SHEET_ID,
+    }
 
     return {
         "ok": True,
@@ -3779,6 +4056,7 @@ def get_daily_classroom_schedule(target_date_str: str = "", force_refresh: bool 
         "special_parking_summary": special_parking_summary,
         "setup_summary": setup_summary,
         "attendance_email_summary": attendance_email_summary,
+        "material_summary": material_summary,
     }
 
 
