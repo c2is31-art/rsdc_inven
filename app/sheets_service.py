@@ -2390,15 +2390,20 @@ def _normalize_schedule_row(raw: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def load_signage_schedule_rows(force_refresh: bool = False) -> Tuple[List[Dict[str, str]], str, str]:
+def load_signage_schedule_rows(force_refresh: bool = False, max_cache_age_sec: Optional[float] = None) -> Tuple[List[Dict[str, str]], str, str]:
     """
     1순위: 사이니지 GAS 웹앱(`?mode=bundle`) 실시간 전체 rows 조회
     2순위: 로컬 `academy_ops_hub/data/signage/signage_state.json` 폴백
     """
     now_ts = time.time()
     cached_rows = _SIGNAGE_SCHEDULE_CACHE.get("rows")
-    if not force_refresh and cached_rows and (now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0) < 30.0):
-        return list(cached_rows), str(_SIGNAGE_SCHEDULE_CACHE.get("source") or ""), str(_SIGNAGE_SCHEDULE_CACHE.get("fetched_at") or "")
+    if not force_refresh and cached_rows:
+        age_sec = now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0)
+        if max_cache_age_sec is not None:
+            if age_sec < float(max_cache_age_sec):
+                return list(cached_rows), str(_SIGNAGE_SCHEDULE_CACHE.get("source") or ""), str(_SIGNAGE_SCHEDULE_CACHE.get("fetched_at") or "")
+        elif (now_ts - float(_SIGNAGE_SCHEDULE_CACHE.get("ts") or 0.0) < 30.0):
+            return list(cached_rows), str(_SIGNAGE_SCHEDULE_CACHE.get("source") or ""), str(_SIGNAGE_SCHEDULE_CACHE.get("fetched_at") or "")
 
     rows_norm: List[Dict[str, str]] = []
     source = ""
@@ -4306,7 +4311,7 @@ def _get_occupied_classroom_rooms(preheat_margin_min: int = 40) -> Tuple[set, bo
     cur_m = now_dt.hour * 60 + now_dt.minute
     occupied: set = set()
     try:
-        rows, _, _ = load_signage_schedule_rows(force_refresh=False)
+        rows, _, _ = load_signage_schedule_rows(force_refresh=False, max_cache_age_sec=120.0)
     except Exception:
         return occupied, False
     if not rows:
@@ -4476,7 +4481,17 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         if df is None or df.empty:
             time.sleep(0.6)
             df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
-        q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+        q_df = None
+        if not force_refresh:
+            with _HVAC_CMD_SHORT_LOCK:
+                c_qdf = _HVAC_CMD_SHORT_CACHE.get("df")
+                if c_qdf is not None and (time.monotonic() - float(_HVAC_CMD_SHORT_CACHE.get("ts") or 0.0)) < 2.5:
+                    q_df = c_qdf
+        if q_df is None:
+            q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+            with _HVAC_CMD_SHORT_LOCK:
+                _HVAC_CMD_SHORT_CACHE["ts"] = time.monotonic()
+                _HVAC_CMD_SHORT_CACHE["df"] = q_df
         ctrl_scheds = load_hvac_controller_schedules_mobile(force_refresh=False)
         try:
             occupied_rooms, sched_ok = occ_future.result(timeout=4.0)
