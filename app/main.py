@@ -82,8 +82,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 _COMMIT_SHORT = os.getenv("RENDER_GIT_COMMIT", "").strip()[:7]
-APP_VERSION = "v5.0.34"
-APP_UPDATED_AT = "2027-01-01 22:45 KST"
+APP_VERSION = "v5.0.35"
+APP_UPDATED_AT = "2027-01-02 12:35 KST"
 PORTRAITS_JSON_PATH = BASE_DIR / "app" / "data" / "signage_portraits.json"
 _NO_CACHE_HEADERS: Dict[str, str] = {
     "Cache-Control": "no-cache, no-store, must-revalidate",

@@ -1,11 +1,11 @@
-const CACHE_NAME = "rsdc-inven-v5.0.34";
+const CACHE_NAME = "rsdc-inven-v5.0.35";
 const APP_SHELL = [
   "/",
-  "/static/styles.css?v=5.0.34",
-  "/static/app.js?v=5.0.34",
+  "/static/styles.css?v=5.0.35",
+  "/static/app.js?v=5.0.35",
   "/manifest.json",
-  "/static/icons/quickcheck-logo.png?v=5.0.34",
-  "/static/icons/icon-192.png?v=5.0.34"
+  "/static/icons/quickcheck-logo.png?v=5.0.35",
+  "/static/icons/icon-192.png?v=5.0.35"
 ];
 
 self.addEventListener("install", (event) => {

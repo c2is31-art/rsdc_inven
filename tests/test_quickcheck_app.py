@@ -1193,7 +1193,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for eid in ("btnHvacOpenSchedule", "hvacSchedulesBox", "hvacScheduleModal", "hvacSchedVentOpts"):
             self.assertIn(eid, idx_html)
             self.assertIn(eid, app_js)
-        self.assertIn("/static/app.js?v=5.0.34", idx_html)
+        self.assertIn("/static/app.js?v=5.0.35", idx_html)
 
     def test_auto_refresh_no_cache_headers_and_sw_versioning(self) -> None:
         from pathlib import Path
@@ -1206,7 +1206,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
             self.assertIn("no-store", cc, msg=f"path={path} headers={res.headers}")
 
         sw_res = self.client.get("/sw.js")
-        self.assertIn("rsdc-inven-v5.0.34", sw_res.text)
+        self.assertIn("rsdc-inven-v5.0.35", sw_res.text)
         self.assertIn("RSDC_SW_ACTIVATED", sw_res.text)
 
         app_js = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
@@ -1380,7 +1380,7 @@ class QuickCheckRegressionTests(unittest.TestCase):
         self.assertLessEqual(sheets_service._HVAC_SNAP_TTL_SEC, 10.0)
         root = Path(__file__).resolve().parents[1]
         app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
-        for sym in ("getPendingHvacActionLabel", "ensureHvacAutoRefreshTimer", "hvacFollowupTimer", "전송중"):
+        for sym in ("getPendingHvacActionLabel", "ensureHvacAutoRefreshTimer", "hvacFollowupTimer", "전송중", "연결불가 상태입니다"):
             self.assertIn(sym, app_js)
 
 

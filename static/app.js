@@ -6,7 +6,7 @@
   const PARKING_AUTH_STORAGE_KEY = "rsdc_parking_portal_auth_v1";
   const PWA_DISMISS_KEY = "rsdc_pwa_dismissed";
   const RECENT_NAMES_KEY = "rsdc_recent_names_v1";
-  const CLIENT_APP_VERSION = "v5.0.34";
+  const CLIENT_APP_VERSION = "v5.0.35";
   const AUTO_RELOAD_GUARD_KEY = "rsdc_auto_reload_build_v1";
   const IDB_NAME = "rsdc_offline_db";
   const IDB_STORE = "queue";
@@ -2144,6 +2144,12 @@
       showToast("⚠️ 제어할 에어컨 기기가 없습니다.");
       return;
     }
+    const allUnits = (state.hvacData && state.hvacData.units) || [];
+    const targetUnits = allUnits.filter((u) => unitIds.includes(u.id));
+    if (targetUnits.length && targetUnits.every((u) => u.is_offline)) {
+      const okOff = confirm(`⚠️ [${summaryLabel}] 대상 기기(${targetUnits.length}대)가 현재 중앙제어기 연결불가 상태입니다.\n네트워크 응답이 지연/실패할 수 있습니다. 그래도 전송할까요?`);
+      if (!okOff) return;
+    }
     const targetKey = `${[...unitIds].sort().join(",")}::${JSON.stringify(payload || {})}`;
     if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING" && j.targetKey === targetKey)) {
       showToast(`ℹ️ [${summaryLabel}] 제어 명령이 이미 실행 대기중입니다.`);
@@ -2268,7 +2274,7 @@
       if ((state.hvacActiveJobs || []).some((j) => j.status === "PENDING")) {
         scheduleHvacJobsPoll();
       }
-    }, 2500);
+    }, 1500);
   }
 
   function isHvacClassroomGroup(fl, grp) {
@@ -2876,6 +2882,8 @@
           const kind = btn.dataset.kind || "indoor";
           const label = btn.dataset.label;
           const ids = JSON.parse(btn.dataset.ids || "[]");
+          const curUnits = ((state.hvacData && state.hvacData.units) || []).filter((u) => ids.includes(u.id));
+          const allCurrentlyOff = curUnits.length > 0 && curUnits.every((u) => String(u.power || "").toUpperCase() === "OFF");
           if (kind === "vent") {
             const modeVal = $(`hvacVentModeSel_${cid}`)?.value || "";
             const fanVal = $(`hvacVentFanSel_${cid}`)?.value || "";
@@ -2884,15 +2892,35 @@
               alert("변경할 환기 모드 또는 풍량을 선택해 주세요.");
               return;
             }
-            if (!confirm(`[${label}] ${ids.length}대에 ${parts.join(" · ")} 설정을 적용할까요?`)) return;
-            submitHvacControl(ids, `${label} ${parts.join(" ")}`, { mode: modeVal || null, fanspeed: fanVal || null });
+            let alsoPowerOn = false;
+            if (allCurrentlyOff) {
+              alsoPowerOn = confirm(`[${label}] 기기가 현재 꺼져(OFF) 있습니다.\n전원을 함께 켜면서(${parts.join(" · ")}) 작동시킬까요?\n(취소 = 전원 OFF 유지한 채 설정만 적용)`);
+            } else if (!confirm(`[${label}] ${ids.length}대에 ${parts.join(" · ")} 설정을 적용할까요?`)) {
+              return;
+            }
+            submitHvacControl(ids, `${label} ${parts.join(" ")}${alsoPowerOn ? " ON" : ""}`, {
+              power: alsoPowerOn ? "ON" : null,
+              mode: modeVal || null,
+              fanspeed: fanVal || null,
+            });
             return;
           }
           const tempVal = $(`hvacTempSel_${cid}`)?.value;
           const modeVal = $(`hvacModeSel_${cid}`)?.value;
           const fanVal = $(`hvacFanSel_${cid}`)?.value;
-          if (!confirm(`[${label}] ${ids.length}대에 ${tempVal}°C${modeVal ? " · " + modeVal : ""}${fanVal ? " · 풍량 " + fanVal : ""} 설정을 적용할까요?`)) return;
-          submitHvacControl(ids, `${label} ${tempVal}°C`, { settemp: tempVal, mode: modeVal || null, fanspeed: fanVal || null });
+          let alsoIndoorOn = false;
+          const desc = `${tempVal}°C${modeVal ? " · " + modeVal : ""}${fanVal ? " · 풍량 " + fanVal : ""}`;
+          if (allCurrentlyOff) {
+            alsoIndoorOn = confirm(`[${label}] 실내기가 현재 꺼져(OFF) 있습니다.\n전원을 함께 켜면서(${desc}) 작동시킬까요?\n(취소 = 전원 OFF 유지한 채 설정만 적용)`);
+          } else if (!confirm(`[${label}] ${ids.length}대에 ${desc} 설정을 적용할까요?`)) {
+            return;
+          }
+          submitHvacControl(ids, `${label} ${tempVal}°C${alsoIndoorOn ? " ON" : ""}`, {
+            power: alsoIndoorOn ? "ON" : null,
+            settemp: tempVal,
+            mode: modeVal || null,
+            fanspeed: fanVal || null,
+          });
         });
       });
     }
