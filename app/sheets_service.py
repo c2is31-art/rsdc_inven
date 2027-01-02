@@ -4473,6 +4473,9 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
     occ_future = occ_executor.submit(_get_occupied_classroom_rooms, 40)
     try:
         df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
+        if df is None or df.empty:
+            time.sleep(0.6)
+            df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
         q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
         ctrl_scheds = load_hvac_controller_schedules_mobile(force_refresh=False)
         try:
@@ -4747,9 +4750,18 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "recent_commands": recent_cmds,
         "controller_schedules": ctrl_scheds,
     }
-    with _HVAC_SNAP_LOCK:
-        _HVAC_SNAP_CACHE["ts"] = now_mono
-        _HVAC_SNAP_CACHE["payload"] = payload
+    if not units:
+        with _HVAC_SNAP_LOCK:
+            prev_pl = _HVAC_SNAP_CACHE.get("payload")
+            if prev_pl and (prev_pl.get("total") or 0) > 0:
+                fallback_pl = dict(prev_pl)
+                fallback_pl["recent_commands"] = recent_cmds
+                fallback_pl["stale_warning"] = True
+                return fallback_pl
+    else:
+        with _HVAC_SNAP_LOCK:
+            _HVAC_SNAP_CACHE["ts"] = now_mono
+            _HVAC_SNAP_CACHE["payload"] = payload
     return payload
 
 
