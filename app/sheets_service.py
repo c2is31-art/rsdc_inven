@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import csv
 import hashlib
 import io
@@ -571,12 +572,24 @@ def _write_local_df(sheet_title: str, df: pd.DataFrame, columns: List[str]) -> N
         pass
 
 
+_WS_OBJ_LOCK = threading.Lock()
+_WS_OBJ_CACHE: Dict[str, Tuple[Any, Any]] = {}
+
+
 def read_ws_df(title: str, columns: List[str]) -> pd.DataFrame:
     bundle = get_google_bundle()
     if bundle:
         sh = bundle["sh"]
         try:
-            ws = _call_retry(lambda: sh.worksheet(title))
+            ws = None
+            with _WS_OBJ_LOCK:
+                cached_ws = _WS_OBJ_CACHE.get(title)
+                if cached_ws is not None and cached_ws[0] is sh:
+                    ws = cached_ws[1]
+            if ws is None:
+                ws = _call_retry(lambda: sh.worksheet(title))
+                with _WS_OBJ_LOCK:
+                    _WS_OBJ_CACHE[title] = (sh, ws)
             vals = _call_retry(lambda: ws.get_all_values())
             if vals and len(vals) >= 2:
                 df = pd.DataFrame(vals[1:], columns=[str(h).strip() for h in vals[0]], dtype=object)
@@ -589,9 +602,13 @@ def read_ws_df(title: str, columns: List[str]) -> pd.DataFrame:
             if vals and len(vals) == 1:
                 return pd.DataFrame(columns=columns)
         except Exception:
+            with _WS_OBJ_LOCK:
+                _WS_OBJ_CACHE.pop(title, None)
             try:
                 ws = _call_retry(lambda: sh.add_worksheet(title=title, rows=500, cols=len(columns) + 2))
                 _call_retry(lambda: ws.update([columns], value_input_option="USER_ENTERED"))
+                with _WS_OBJ_LOCK:
+                    _WS_OBJ_CACHE[title] = (sh, ws)
             except Exception:
                 pass
     return _read_local_df(title, columns)
@@ -4325,8 +4342,19 @@ def _read_local_hvac_fallback() -> Tuple[str, List[Dict[str, Any]]]:
     return "", []
 
 
-def load_hvac_controller_schedules_mobile() -> List[Dict[str, str]]:
-    """중앙제어기(2F AC Manager 5 · 3·4F DMS2 · 5·6·7F AC SMART) 자체 활성 예약 목록을 읽습니다(읽기전용)."""
+_HVAC_CTRL_SCHED_LOCK = threading.Lock()
+_HVAC_CTRL_SCHED_CACHE: Dict[str, Any] = {"ts": 0.0, "rows": None}
+_HVAC_CTRL_SCHED_TTL_SEC = 120.0
+
+
+def load_hvac_controller_schedules_mobile(force_refresh: bool = False) -> List[Dict[str, str]]:
+    """중앙제어기(2F AC Manager 5 · 3·4F DMS2 · 5·6·7F AC SMART) 자체 활성 예약 목록을 읽습니다(120초 TTL 캐시)."""
+    now_mono = time.monotonic()
+    with _HVAC_CTRL_SCHED_LOCK:
+        cached = _HVAC_CTRL_SCHED_CACHE.get("rows")
+        if not force_refresh and cached is not None and (now_mono - float(_HVAC_CTRL_SCHED_CACHE.get("ts") or 0.0)) < _HVAC_CTRL_SCHED_TTL_SEC:
+            return [dict(x) for x in cached]
+
     out: List[Dict[str, str]] = []
     df = read_ws_df(SHEET_HVAC_CONTROLLER_SCHEDULES, HVAC_CONTROLLER_SCHEDULES_COLUMNS)
     if df is not None and not df.empty and "예약내용" in df.columns:
@@ -4343,6 +4371,9 @@ def load_hvac_controller_schedules_mobile() -> List[Dict[str, str]]:
                 "status": status or "동작",
             })
         if out:
+            with _HVAC_CTRL_SCHED_LOCK:
+                _HVAC_CTRL_SCHED_CACHE["ts"] = time.monotonic()
+                _HVAC_CTRL_SCHED_CACHE["rows"] = [dict(x) for x in out]
             return out
 
     fp = DATA_DIR.parent / "assets" / "hvac_status_cache.json"
@@ -4438,7 +4469,18 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         if not force_refresh and _HVAC_SNAP_CACHE.get("payload") is not None and (now_mono - float(_HVAC_SNAP_CACHE.get("ts") or 0.0)) < _HVAC_SNAP_TTL_SEC:
             return dict(_HVAC_SNAP_CACHE["payload"])
 
-    df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
+    occ_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    occ_future = occ_executor.submit(_get_occupied_classroom_rooms, 40)
+    try:
+        df = read_ws_df(SHEET_HVAC_SNAPSHOT, HVAC_SNAPSHOT_COLUMNS)
+        q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+        ctrl_scheds = load_hvac_controller_schedules_mobile(force_refresh=False)
+        try:
+            occupied_rooms, sched_ok = occ_future.result(timeout=4.0)
+        except Exception:
+            occupied_rooms, sched_ok = set(), False
+    finally:
+        occ_executor.shutdown(wait=False)
     source = "gsheet"
     fetched_at = ""
     units: List[Dict[str, Any]] = []
@@ -4622,7 +4664,6 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         g["top_mode"] = max(set(mds), key=mds.count) if mds else "-"
         groups.append(g)
 
-    q_df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
     recent_cmds: List[Dict[str, Any]] = []
     if q_df is not None and not q_df.empty:
         for r in q_df.tail(8).iloc[::-1].fillna("").to_dict(orient="records"):
@@ -4673,7 +4714,6 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
             "unit_ids": [x["id"] for x in rlist if x.get("id")],
         }
 
-    occupied_rooms, sched_ok = _get_occupied_classroom_rooms(preheat_margin_min=40)
     idle_on_unit_ids: List[str] = []
     idle_on_rooms: List[str] = []
     if sched_ok:
@@ -4705,7 +4745,7 @@ def get_hvac_mobile_snapshot(force_refresh: bool = False) -> Dict[str, Any]:
         "idle_on_rooms": idle_on_rooms,
         "idle_on_count": len(idle_on_unit_ids),
         "recent_commands": recent_cmds,
-        "controller_schedules": load_hvac_controller_schedules_mobile(),
+        "controller_schedules": ctrl_scheds,
     }
     with _HVAC_SNAP_LOCK:
         _HVAC_SNAP_CACHE["ts"] = now_mono
@@ -4797,6 +4837,9 @@ def enqueue_hvac_remote_command(
     ok_a, msg_a = append_ws_row(SHEET_HVAC_QUEUE, row, columns=HVAC_QUEUE_COLUMNS)
     with _HVAC_SNAP_LOCK:
         _HVAC_SNAP_CACHE["ts"] = 0.0
+    with _HVAC_CMD_SHORT_LOCK:
+        _HVAC_CMD_SHORT_CACHE["ts"] = 0.0
+        _HVAC_CMD_SHORT_CACHE["df"] = None
     return {
         "ok": bool(ok_a),
         "command_id": cmd_id,
@@ -4806,9 +4849,25 @@ def enqueue_hvac_remote_command(
     }
 
 
+_HVAC_CMD_SHORT_LOCK = threading.Lock()
+_HVAC_CMD_SHORT_CACHE: Dict[str, Any] = {"ts": 0.0, "df": None}
+_HVAC_CMD_SHORT_TTL_SEC = 1.4
+
+
 def get_hvac_command_status(command_id: str) -> Dict[str, Any]:
     cid = str(command_id or "").strip()
-    df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+    now_mono = time.monotonic()
+    with _HVAC_CMD_SHORT_LOCK:
+        cached_df = _HVAC_CMD_SHORT_CACHE.get("df")
+        if cached_df is not None and (now_mono - float(_HVAC_CMD_SHORT_CACHE.get("ts") or 0.0)) < _HVAC_CMD_SHORT_TTL_SEC:
+            df = cached_df
+        else:
+            df = None
+    if df is None:
+        df = read_ws_df(SHEET_HVAC_QUEUE, HVAC_QUEUE_COLUMNS)
+        with _HVAC_CMD_SHORT_LOCK:
+            _HVAC_CMD_SHORT_CACHE["ts"] = time.monotonic()
+            _HVAC_CMD_SHORT_CACHE["df"] = df
     if df is None or df.empty:
         return {"ok": False, "command_id": cid, "status": "UNKNOWN", "result": ""}
     sub = df[df["명령ID"].astype(str).str.strip() == cid]

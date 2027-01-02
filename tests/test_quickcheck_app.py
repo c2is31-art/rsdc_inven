@@ -1383,6 +1383,33 @@ class QuickCheckRegressionTests(unittest.TestCase):
         for sym in ("getPendingHvacActionLabel", "ensureHvacAutoRefreshTimer", "hvacFollowupTimer", "전송중", "연결불가 상태입니다"):
             self.assertIn(sym, app_js)
 
+    def test_hvac_command_status_short_cache_and_ctrl_sched_cache(self) -> None:
+        from app import sheets_service
+
+        q_df = pd.DataFrame([
+            {
+                "명령ID": "CMD-CACHE-1",
+                "요청일시": "2027-01-02 13:50:00",
+                "요청자": "송재륭",
+                "출처": "QuickCheck",
+                "대상요약": "6-1관",
+                "대상주소목록": "67FE-9",
+                "제어내용JSON": '{"fanspeed":"강"}',
+                "상태": "DONE",
+                "실행일시": "2027-01-02 13:50:04",
+                "실행결과": "완료",
+            }
+        ])
+        with sheets_service._HVAC_CMD_SHORT_LOCK:
+            sheets_service._HVAC_CMD_SHORT_CACHE["ts"] = 0.0
+            sheets_service._HVAC_CMD_SHORT_CACHE["df"] = None
+        with patch.object(sheets_service, "read_ws_df", return_value=q_df) as m_read:
+            s1 = sheets_service.get_hvac_command_status("CMD-CACHE-1")
+            s2 = sheets_service.get_hvac_command_status("CMD-CACHE-1")
+        self.assertEqual(s1["status"], "DONE")
+        self.assertEqual(s2["status"], "DONE")
+        self.assertEqual(m_read.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
